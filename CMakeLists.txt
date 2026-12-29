@@ -85,6 +85,21 @@ if(FIREFLY_BUILD_ASSISTANT)
     if(NOT RKLLM_INCLUDE_DIR OR NOT RKLLM_LIBRARY)
         message(FATAL_ERROR "Set RKLLM_ROOT to the directory containing rkllm.h and lib/librkllmrt.so, or disable FIREFLY_BUILD_ASSISTANT")
     endif()
+    # RKLLM 2.0.0 changes the model format and ABI. Use its model
+    # identity and chat template only with the matching Linux/aarch64 SDK pair.
+    set(rkllm2_header "e26a685377f01542462357cade43e6f2ce023bda160e34a616d9d013327b3975")
+    set(rkllm2_library "44cb7e2b8b426601446eae183629c01a25d975bf0d64b587370b931c676d2aa1")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${RKLLM_INCLUDE_DIR}/rkllm.h" "${RKLLM_LIBRARY}")
+    file(SHA256 "${RKLLM_INCLUDE_DIR}/rkllm.h" rkllm_header)
+    file(SHA256 "${RKLLM_LIBRARY}" rkllm_library)
+    if(rkllm_header STREQUAL rkllm2_header OR rkllm_library STREQUAL rkllm2_library)
+        if(NOT rkllm_header STREQUAL rkllm2_header OR NOT rkllm_library STREQUAL rkllm2_library)
+            message(FATAL_ERROR "RKLLM 2.0.0 requires matching rkllm.h and librkllmrt.so")
+        endif()
+        target_compile_definitions(firefly_llm_protocol PUBLIC FIREFLY_RKLLM_2)
+    endif()
+
     find_package(Threads REQUIRED)
     add_library(firefly_rkllm src/RkllmEngine.cpp)
     target_include_directories(firefly_rkllm PRIVATE "${RKLLM_INCLUDE_DIR}")

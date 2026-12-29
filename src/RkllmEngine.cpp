@@ -16,6 +16,12 @@
 namespace firefly {
 namespace {
 using Clock = std::chrono::steady_clock;
+#ifdef FIREFLY_RKLLM_2
+// Qwen3-4B-Instruct-2507 starts its answer immediately.
+constexpr char assistantPostfix[] = "<|im_end|>\n<|im_start|>assistant\n";
+#else
+constexpr char assistantPostfix[] = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+#endif
 // One physical NPU model owner in this process, including partially initialized
 // handles. A failed destroy retains the lease: recovery requires process restart.
 std::atomic<bool> runtimeOwned{false};
@@ -234,7 +240,7 @@ struct RkllmEngine::Impl {
         if (config.verbose) std::cerr << "init_ms=" << elapsed(initStart) << '\n';
         systemChat = "<|im_start|>system\n" + config.systemPrompt + "<|im_end|>\n";
         requireSuccess(rkllm_set_chat_template(handle, systemChat.c_str(),
-            "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"),
+            "<|im_start|>user\n", assistantPostfix),
             "rkllm_set_chat_template");
         progress("Building system KV...");
         (void)run("", "bootstrap");
@@ -344,7 +350,7 @@ void RkllmEngine::setSystemPrompt(std::string prompt, int responseTokens, int re
         impl_->config.systemPrompt = value;
         impl_->systemChat = "<|im_start|>system\n" + value + "<|im_end|>\n";
         requireSuccess(rkllm_set_chat_template(impl_->handle, impl_->systemChat.c_str(),
-            "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"), "context chat template");
+            "<|im_start|>user\n", assistantPostfix), "context chat template");
         (void)impl_->run("", "context bootstrap");
         requireSuccess(rkllm_clear_kv_cache(impl_->handle, 1, nullptr, nullptr), "context bootstrap clear");
         impl_->ready = true;

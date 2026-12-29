@@ -62,6 +62,12 @@ python3 tests/M19AdminStressTests.py
 
 Read each harness before executing it. The Python unit-test entry points above mock systemd/hardware; do not use their fixture/CLI subcommands to start a window. `ReleaseRunnerSystemdTests.py` and real systemd fixtures are separately scoped operator integration tests, not needed for a documentation cleanup on production. `m19-hardware-start.py trial`, model-backed speech/PCM replay, acoustic `aplay`, and benchmark acceptances are not offline unit tests. Never infer safety from a filename alone.
 
+## RKLLM 2.0 development build on Firefly
+
+Point `RKLLM_ROOT` at the matching Linux/aarch64 RKLLM 2.0.0 header and library in a fresh build directory. CMake checks the pair by SHA-256. This build uses the Instruct chat template without a thinking prefix. Pass the same regular file `Qwen3-4B-Instruct-2507_W8A8_RK3588_3core_v2.rkllm` to both `--model` and `--admin-model`. Its size is 4,821,162,140 bytes and its SHA-256 is `e16013bc78bf439f8c98f9be4867f5487fc2a58973a9ab94bb848ac38d42257c`.
+
+Verify a command, a private AI Setup draft and the return to commands on the target. Runtime (1024) and AI Setup (4096) load in turn. Keep the two original RKLLM 1.3 models for the packaged release and rollback.
+
 ## Native aarch64 production build
 
 Use a fresh clean checkout at the reviewed exact commit, with existing matching pinned dependencies. The proven scheme builds natively on Firefly, serially under bounded CPU/memory/I/O limits, without executing the assistant or touching NPU/microphone. Do not build when the board's memory/disk budget is inadequate. The control PC cannot directly produce an aarch64 release with its native compiler.

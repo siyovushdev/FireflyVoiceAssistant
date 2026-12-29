@@ -26,9 +26,13 @@ int rkllm_set_chat_template(LLMHandle, const char* system, const char* prefix, c
     stub.system = system;
     stub.events.push_back("template");
     if ((!stub.rejectTemplate.empty() && stub.system.find(stub.rejectTemplate) != std::string::npos) || stub.failRestoration) return -7;
-    stub.settings = stub.settings && std::string(system) == "<|im_start|>system\nfrozen<|im_end|>\n" &&
-        std::string(prefix) == "<|im_start|>user\n" &&
-        std::string(postfix) == "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+#ifdef FIREFLY_RKLLM_2
+    constexpr char expectedPostfix[] = "<|im_end|>\n<|im_start|>assistant\n";
+#else
+    constexpr char expectedPostfix[] = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+#endif
+    if (std::string(prefix) != "<|im_start|>user\n" || std::string(postfix) != expectedPostfix) return -7;
+    stub.settings = stub.settings && std::string(system) == "<|im_start|>system\nfrozen<|im_end|>\n";
     return 0;
 }
 int rkllm_clear_kv_cache(LLMHandle, int keep, int* start, int* end) {

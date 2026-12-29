@@ -146,22 +146,6 @@ target_link_libraries(firefly-admin PRIVATE firefly_admin_transport)
 add_dependencies(firefly-admin firefly-mqtt-probe-worker)
 set_target_properties(firefly-admin PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 if(FIREFLY_BUILD_ASSISTANT)
-    # RKLLM 2.0.0 changes the model format and ABI. Use its Admin model
-    # identity only with the matching Linux/aarch64 SDK pair.
-    set(rkllm2_header "e26a685377f01542462357cade43e6f2ce023bda160e34a616d9d013327b3975")
-    set(rkllm2_library "44cb7e2b8b426601446eae183629c01a25d975bf0d64b587370b931c676d2aa1")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${RKLLM_INCLUDE_DIR}/rkllm.h" "${RKLLM_LIBRARY}")
-    file(SHA256 "${RKLLM_INCLUDE_DIR}/rkllm.h" rkllm_header)
-    file(SHA256 "${RKLLM_LIBRARY}" rkllm_library)
-    if(rkllm_header STREQUAL rkllm2_header OR rkllm_library STREQUAL rkllm2_library)
-        if(NOT rkllm_header STREQUAL rkllm2_header OR NOT rkllm_library STREQUAL rkllm2_library)
-            message(FATAL_ERROR "RKLLM 2.0.0 requires matching rkllm.h and librkllmrt.so")
-        endif()
-        target_compile_definitions(firefly_llm_protocol PRIVATE FIREFLY_RKLLM_2)
-        target_compile_definitions(firefly_admin_core INTERFACE FIREFLY_RKLLM_2)
-    endif()
-
     add_executable(firefly-demo DemoMain.cpp)
     target_link_libraries(firefly-demo PRIVATE firefly_admin_transport firefly_rkllm)
     add_dependencies(firefly-demo firefly-mqtt-probe-worker)

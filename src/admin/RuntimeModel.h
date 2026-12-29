@@ -15,8 +15,8 @@ namespace firefly::admin {
 class RuntimeModel final : public firefly::admin::ContextModel {
 public:
 #ifdef FIREFLY_RKLLM_2
-    static constexpr std::int64_t AdminModelBytes = 4821163676LL;
-    static constexpr char AdminModelSha256[] = "a642dcdaa6b41a1ad2a6f4c513e66248a333ff2ae524dc624ef9ccc34db88a15";
+    static constexpr std::int64_t AdminModelBytes = 4821162140LL;
+    static constexpr char AdminModelSha256[] = "e16013bc78bf439f8c98f9be4867f5487fc2a58973a9ab94bb848ac38d42257c";
 #else
     static constexpr std::int64_t AdminModelBytes = 4848176220LL;
     static constexpr char AdminModelSha256[] = "58e8e74d8f129ea6f68b8e2101aae65d512668f46bb847a89e88a6a6d6094e5b";
