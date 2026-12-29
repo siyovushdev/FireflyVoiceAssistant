@@ -62,6 +62,7 @@ std::string compactRules() {
 }
 std::string compactContract(const runtime::DomainView& domain, const SelectedAction& selected) {
     const auto& action = definition(domain, selected);
+#ifdef FIREFLY_RKLLM_2
     // Built-in operations have a validated shape. The decoder already holds
     // the selected IDs, so the model only needs the operation and its bounds.
     if (action.operation == config::Operation::OpenEntranceDoor)
@@ -71,9 +72,9 @@ std::string compactContract(const runtime::DomainView& domain, const SelectedAct
         return nlohmann::json{{"operation","brightness"},{"min",p.minimum},{"max",p.maximum},
                               {"output","[integer] or null"}}.dump();
     }
+#endif
     const auto* target = domain.device(selected.targetId);
-    nlohmann::json value{{"target",target->id},{"action",action.id},{"meaning",action.name},
-                         {"target_name",target->name},{"operation",action.name}};
+    nlohmann::json value{{"target",target->id},{"action",action.id},{"meaning",action.name},{"target_name",target->name},{"operation",action.operation == config::Operation::SetBrightness ? "brightness" : action.operation == config::Operation::OpenEntranceDoor ? "open_entrance" : action.name}};
     if (action.parameters.empty()) { value["argument"] = nullptr; value["output"] = "[] or null"; }
     else {
         const auto& p = action.parameters.front();

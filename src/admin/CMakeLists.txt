@@ -158,6 +158,7 @@ if(FIREFLY_BUILD_ASSISTANT)
         if(NOT rkllm_header STREQUAL rkllm2_header OR NOT rkllm_library STREQUAL rkllm2_library)
             message(FATAL_ERROR "RKLLM 2.0.0 requires matching rkllm.h and librkllmrt.so")
         endif()
+        target_compile_definitions(firefly_llm_protocol PRIVATE FIREFLY_RKLLM_2)
         target_compile_definitions(firefly_admin_core INTERFACE FIREFLY_RKLLM_2)
     endif()
 
