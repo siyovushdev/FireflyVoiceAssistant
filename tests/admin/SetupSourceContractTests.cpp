@@ -187,7 +187,9 @@ int main(int argc,char** argv) {
                     check(std::none_of(dialogue.at("trace").begin(),dialogue.at("trace").end(),[](const Json& x){return x.value("stage",std::string())=="combined_validation";}),"repair occurs before combined validation");
                 }
                 if(!rejected) {
-                    const auto applied=session.handle("apply",{{"session_id",start.at("session_id")},{"version",state.at("version")}});
+                    const Json applyRequest={{"session_id",start.at("session_id")},{"version",state.at("version")}};
+#ifdef FIREFLY_G2_MQTT_AVAILABLE
+                    const auto applied=session.handle("apply",applyRequest);
                     check(applied.at("status")=="applied"&&store.current()->configuration().devices.size()==4&&publications==1,"explicit isolated Apply persists valid source-aligned config");
                     if(request.contains("catalog")) {
                         const auto saved=Json::parse(store.current()->canonicalJson());
@@ -197,6 +199,21 @@ int main(int argc,char** argv) {
                         check(saved.at("observations")==expected.at("observations")&&saved.at("connections")==expected.at("connections")&&saved.at("bindings")==expected.at("bindings"),"read-only Apply preserves validated readback/endpoints and command bindings exactly");
                         check(saved.at("revision").get<int>()==Json::parse(base->canonicalJson()).at("revision").get<int>()+1,"read-only Apply advances CAS revision exactly once");
                     }
+#else
+                    // Every positive session creates or inherits an enabled MQTT connection.
+                    // Planning is independent of the executor, but Apply requires it.
+                    bool unavailable=false;
+                    try {
+                        session.handle("apply",applyRequest);
+                    } catch(const config::ConfigError& error) {
+                        unavailable=error.code=="mqtt_unavailable"&&error.path=="/connections";
+                    }
+                    check(unavailable,sessionCase+" Apply requires MQTT support");
+                    check(store.current()->configuration().revision==base->configuration().revision&&
+                          store.current()->contentHash()==base->contentHash()&&publications==0&&
+                          Json::parse(worker.observe()).at("executions").empty(),
+                          sessionCase+" refused Apply never saves, publishes or executes");
+#endif
                 }
             }
         }

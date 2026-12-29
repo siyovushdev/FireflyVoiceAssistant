@@ -14,19 +14,46 @@ cd ../../..
 env -u DISPLAY cmake -S . -B build/host \
   -DFIREFLY_HOST_OFFLINE_TESTS=ON \
   -DFIREFLY_BUILD_ASSISTANT=OFF -DFIREFLY_BUILD_VOICE=OFF \
-  -DFIREFLY_BUILD_CONFIG_TOOLS=ON -DCMAKE_BUILD_TYPE=Release
+  -DFIREFLY_BUILD_CONFIG_TOOLS=ON -DFIREFLY_ENABLE_MQTT=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build build/host -j2
 env -u FIREFLY_OWNER_ACCEPTED -u DISPLAY ctest --test-dir build/host --output-on-failure
 ```
 
-Host mode requires BUILD_TESTING and forbids real assistant/voice builds. It uses real C++ core, ConfigStore, SafetyGate, HTTP and Admin code with test workers/private directories. It does not bypass the architecture check for a release. Set `FIREFLY_BUILD_ADMIN=OFF` only for a smaller core subset; this omits important Admin/HTTP coverage. No x86_64 output can serve as the Firefly production candidate.
+Host mode requires `BUILD_TESTING=ON` and excludes the real assistant and voice targets. Keep `FIREFLY_BUILD_ADMIN=ON` (default) for the HTTP, Modbus, MQTT and AI Setup tests. The tests use the real C++ core, ConfigStore and SafetyGate with private stores, test workers and isolated endpoints. The default build needs no libmosquitto.
 
-This host configuration excludes RKLLM-linked fixtures, native ALSA/Sherpa targets, full `ProductionPackaging` (which needs the native appliance and bundled dependencies), and `AminaStreamingBackend` (which needs the frozen wake Python). Unsetting DISPLAY omits four legacy Chromium CTest registrations; that is NOT_TESTED browser coverage, not a browser PASS. Frontend unit/static checks still run. Real native CTest was historically 85/85 at the installed release; new host results must be reported separately. The 2026-10-16 audit additionally built the existing unified HTTP fixture directly with the preserved RKLLM header and FakeRkllmRuntime on the PC; its saved command is private evidence, not a production build.
+This configuration excludes RKLLM-linked fixtures, native ALSA/Sherpa targets, `ProductionPackaging` (requires the native appliance and bundled dependencies) and `AminaStreamingBackend` (requires the frozen wake Python). Unsetting `DISPLAY` omits four Chromium tests. Report browser and native checks separately from the host results.
 
-Applicable operator tests are ordinary CPU/private-file tests:
+## Host tests with MQTT
+
+Build the frontend as above. Provide `mosquitto.h` and libmosquitto locally, then configure a separate build directory from the repository root.
 
 ```sh
-ctest --test-dir build/host -R '^(ReleaseRecovery|DeploymentLauncher|ReleaseRunner|InstalledModelReferences|AdminV2Packaging)$' --output-on-failure
+env -u DISPLAY cmake -S . -B build/host-mqtt \
+  -DFIREFLY_HOST_OFFLINE_TESTS=ON \
+  -DFIREFLY_BUILD_ASSISTANT=OFF -DFIREFLY_BUILD_VOICE=OFF \
+  -DFIREFLY_BUILD_CONFIG_TOOLS=ON -DFIREFLY_ENABLE_MQTT=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build/host-mqtt -j2
+env -u FIREFLY_OWNER_ACCEPTED -u DISPLAY ctest --test-dir build/host-mqtt --output-on-failure
+```
+
+For a private dependency prefix, set `FIREFLY_MOSQUITTO_INCLUDE_DIR` to the header directory and `FIREFLY_MOSQUITTO_LIBRARY` to the library file. Ensure the loader can resolve the shared libraries at test time.
+
+- If CMake finds the `mosquitto` executable, it also registers tests that start temporary local brokers. To supply it explicitly, add `-DFIREFLY_TEST_MOSQUITTO_SERVER=/absolute/path/to/mosquitto`.
+- For DNS and process isolation tests, pass the explicit broker path **and** `-DFIREFLY_MQTT_NAMESPACE_TESTS=ON` on the first configure. These tests require rootless Linux namespaces, `unshare`, `mount` and `ip`. The namespace option defaults to OFF.
+
+Run `ctest --test-dir build/host-mqtt -N` to list registered tests. To check only the [AI Setup source contract](ai-setup-prompts.md#source-relationships-and-review-regressions), add `-R '^SetupSourceContract$'` to either CTest command. Both builds check the same planning and retry scenarios without a broker. For drafts with an enabled MQTT connection, the expected result of explicit Apply depends on the build.
+
+| `FIREFLY_ENABLE_MQTT` | Expected result in `SetupSourceContract` |
+| --- | --- |
+| `OFF` (default) | Admission fails with `mqtt_unavailable` at `/connections`. The stored revision and hash stay unchanged. No publication or device execution occurs. |
+| `ON` | Apply saves the candidate in a temporary ConfigStore and calls the publication stub once. Existing-catalog cases also verify the saved mappings and a single revision increment. |
+
+## Offline operator checks
+
+Run the following checks on the PC with the host build.
+
+```sh
+ctest --test-dir build/host -R '^(ReleaseRecovery|DeploymentLauncher|ReleaseRunner|InstalledModelReferences|AdminV2Packaging|MqttReleaseContract)$' --output-on-failure
 python3 tests/M19HardwareRecoveryTests.py
 python3 tests/M19HardwareStartTests.py
 python3 tests/M19PcTransportTests.py
@@ -39,7 +66,9 @@ Read each harness before executing it. The Python unit-test entry points above m
 
 Use a fresh clean checkout at the reviewed exact commit, with existing matching pinned dependencies. The proven scheme builds natively on Firefly, serially under bounded CPU/memory/I/O limits, without executing the assistant or touching NPU/microphone. Do not build when the board's memory/disk budget is inadequate. The control PC cannot directly produce an aarch64 release with its native compiler.
 
-The installed c7 build used these dependency locations (preserve them; revalidate for future work):
+For current sources, CMake selects the [Amina/Amila wake model](amina-amila-release.md). Native production packaging tests with `FIREFLY_ENABLE_MQTT=ON` also require `FIREFLY_MQTT_PACKAGE_ROOT` (Mosquitto 2.0.18), `FIREFLY_TLS_PACKAGE_ROOT` (Ubuntu 22.04 aarch64 TLS sysroot) and `FIREFLY_MQTT_PROVENANCE` (verified dependency record).
+
+The following example records the dependency locations used for the [M19 build](production-baseline.md) at `c7fa149`. Revalidate them for the selected source revision.
 
 ```sh
 # On the target, only in an approved isolated build checkout.

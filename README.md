@@ -1,28 +1,26 @@
 # Firefly Voice Assistant
 
-Local Russian voice assistant for Firefly RK3588S (8 GB, Ubuntu 22.04/aarch64). M19 runs wake «Амина» → VAD → Zipformer STT → Runtime Qwen3-4B / deterministic language matching → SafetyGate → configured HTTP device execution. Vue Web Admin provides zones/devices, connections, Review → Apply and local AI Setup with a separate Admin Qwen context.
+Local Russian voice assistant for Firefly RK3588S (8 GB, Ubuntu 22.04/aarch64). The assistant listens for «Амина», transcribes the command with Zipformer and resolves it using deterministic matching or local Qwen3-4B. SafetyGate and domain validation run before device execution. Vue Web Admin manages devices, connections and a private AI Setup draft. Review and explicit Apply control publication.
 
-**Start here:** [production baseline and acceptance limits](docs/production-baseline.md) → [architecture](docs/architecture.md) → [build and isolated tests](docs/build-and-test.md) → [release and recovery](docs/release-procedure.md). Agents must also read [AGENTS.md](AGENTS.md).
+Start with the [architecture](docs/architecture.md), [build and isolated tests](docs/build-and-test.md), [M19 production baseline](docs/production-baseline.md) and [release and recovery guide](docs/release-procedure.md). Agents must also read [AGENTS.md](AGENTS.md).
 
-**2026-11-01 release-input update:** [Amina/Amila model promotion](docs/amina-amila-release.md) and [accepted F2 pilot handoff for later integration](docs/f2-voice-pilot-handoff.md). These documents describe the new source inputs; the installed baseline below is a dated observation.
+## Current source
 
-**Operational dialogue development:** [grounded voice questions, F2 replies and live settings](docs/operational-voice-dialogue.md). Opt-in source integration; no production activation is implied. [Natural feedback and silent confirmed success](docs/operational-natural-feedback.md); [historical latency measurements](docs/operational-f2-latency.md).
+| Transport | Commands and independent state | Build |
+| --- | --- | --- |
+| [HTTP](docs/device-connectivity-binding-admin.md) | Numeric IPv4 endpoints, legacy URL or reusable Connection bindings, separate GET observations | Included |
+| [Modbus TCP and RTU](docs/modbus-connectivity.md) | Single coil or register writes, separate single-point reads | Included |
+| [MQTT](docs/m20-g2-mqtt-manual-wizard.md) | Fixed command topics and payloads, separate state subscriptions, optional [credentials](docs/m20-g2-mqtt-credentials.md) | [Enable explicitly](docs/build-and-test.md#host-tests-with-mqtt) with `FIREFLY_ENABLE_MQTT=ON` and libmosquitto |
 
-**Voice input development:** [after-beep default and optional direction experiment](docs/after-beep-voice-input.md). Standalone wake → beep → command is the appliance default; automatic inline input is an explicit option.
+[AI Setup](docs/ai-setup-prompts.md) checks connection details, actions and readback against the original request. A draft can contain MQTT settings in either build. Applying a configuration with an enabled MQTT connection requires MQTT support. Only independent [device telemetry](docs/device-telemetry.md) can confirm state.
 
-**Wake filtering experiment:** [STT confirmation before the beep](docs/wake-stt-confirmation.md), disabled by default; includes measured speech misses and trial limits.
+The default voice flow is [wake → beep → command](docs/after-beep-voice-input.md). [Inline input](docs/voice-input-modes.md), [STT wake confirmation](docs/wake-stt-confirmation.md) and [grounded questions and F2 replies](docs/operational-voice-dialogue.md) are optional. See also [natural feedback](docs/operational-natural-feedback.md), [F2 latency measurements](docs/operational-f2-latency.md), the [F2 pilot handoff](docs/f2-voice-pilot-handoff.md) and the [Amina/Amila model revision](docs/amina-amila-release.md).
 
-**Device telemetry development:** [availability, last-known state and periodic ESP32 reporting](docs/device-telemetry.md). Online status requires independent device data; broker acknowledgements do not establish it.
+## M19 installation observed on 2026-10-16
 
-AI Setup development: [complete prompts and explicit connection proposals](docs/ai-setup-prompts.md); [Modbus TCP/RTU MVP](docs/modbus-connectivity.md). These changes require separate activation and hardware checks.
+The [read-only snapshot](docs/production-baseline.md) recorded release `m19-c7fa1490-20261015T150156Z` at product commit `c7fa14906f8ae15f4c8fb488e9c9d7628eb8154f` (tag `m19-production-20261015-c7fa149`). The fetched master at that time was `c6e68419eea1f47300f7ca8d51b85997344e405c` (PR #27). This release used HTTP. Check the installed identity separately before drawing conclusions about newer features on a board.
 
-## Version and scope
-
-As verified read-only on **2026-10-16**, fetched Git master is `c6e68419eea1f47300f7ca8d51b85997344e405c` (PR #27 merged). Installed release is `m19-c7fa1490-20261015T150156Z`, built from exact product commit `c7fa14906f8ae15f4c8fb488e9c9d7628eb8154f`; annotated tag `m19-production-20261015-c7fa149` points to that product commit. Master contains later operator/tests/docs changes. These identities are deliberately distinct and must be rechecked for future work.
-
-M19 is accepted as **PARTIAL_PASS**: real Admin4096 Setup/Apply and instrumented voice ON passed; the owner also accepted ON/OFF. Two bounded Admin cycles passed. Full 4096-token saturation, prolonged soak and a complete machine-instrumented OFF E2E are not established. Historical reports retain their original limits.
-
-HTTP supports fixed numeric-IPv4 endpoints, action bindings and separate GET observations. MQTT is a disabled planned transport, **not implemented**. No MQTT work is included in this baseline cleanup.
+M19 remains **PARTIAL_PASS**. Real Admin4096 Setup/Apply, instrumented voice ON and two bounded Admin cycles passed. The owner accepted ON/OFF. Full 4096-token saturation, prolonged soak and complete machine-instrumented OFF coverage remain unverified.
 
 ## Open the installed Admin from the PC
 
@@ -30,11 +28,11 @@ HTTP supports fixed numeric-IPv4 endpoints, action bindings and separate GET obs
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080 firefly@192.168.68.111
 ```
 
-Keep the tunnel open and visit `http://127.0.0.1:18080/`. Browsing does not pause voice. Starting **AI Настройка** temporarily transfers resources to Admin Qwen; **Завершить настройку без Apply** restores Runtime without applying the draft. **Сохранить и применить** changes the active configuration. Do not use production as an offline test backend.
+Keep the tunnel open and visit `http://127.0.0.1:18080/`. Browsing does not pause voice. Starting **AI Настройка** temporarily transfers resources to Admin Qwen. **Завершить настройку без Apply** restores Runtime without applying the draft. **Сохранить и применить** changes the active configuration. Do not use production as an offline test backend.
 
 ## Quick PC verification
 
-Requires Linux, C++17 compiler, CMake ≥3.16, Python 3 and Node ≥22.12.0. Install frontend dependencies from the committed lockfile on the PC (or use a matching offline cache), then:
+Requires Linux, C++17 compiler, CMake ≥3.16, Python 3 and Node ≥22.12.0. Run these commands from the repository root on the PC. Use `npm ci --offline` if you have a complete local cache.
 
 ```sh
 cd src/admin/frontend
@@ -46,12 +44,12 @@ cd ../../..
 env -u DISPLAY cmake -S . -B build/host \
   -DFIREFLY_HOST_OFFLINE_TESTS=ON \
   -DFIREFLY_BUILD_ASSISTANT=OFF -DFIREFLY_BUILD_VOICE=OFF \
-  -DFIREFLY_BUILD_CONFIG_TOOLS=ON -DCMAKE_BUILD_TYPE=Release
+  -DFIREFLY_BUILD_CONFIG_TOOLS=ON -DFIREFLY_ENABLE_MQTT=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build build/host -j2
-ctest --test-dir build/host --output-on-failure
+env -u FIREFLY_OWNER_ACCEPTED -u DISPLAY ctest --test-dir build/host --output-on-failure
 ```
 
-This builds native PC CPU tests and isolated fake-worker Admin backends; it neither builds a production RKLLM appliance nor tests real speech/NPU. DISPLAY is unset to exclude legacy browser acceptance registration; see the build guide for coverage and safe browser testing.
+This runs host CPU tests with MQTT disabled. See the [build guide](docs/build-and-test.md#host-tests-with-mqtt) for the MQTT-enabled run and broker tests. These commands exclude Chromium acceptance, real speech, RKLLM and NPU tests.
 
 ## Repository map
 
@@ -60,11 +58,11 @@ This builds native PC CPU tests and isolated fake-worker Admin backends; it neit
 | `include/firefly`, `src` | Typed configuration/action/language/safety, inference, voice, execution and Admin code |
 | `src/admin/frontend` | Current Vue Admin; lockfile is authoritative; generated dependencies/dist stay ignored |
 | `config` | Schema, templates and regression seeds; not the installed ConfigStore |
-| `tests` | CPU, stub-runtime, HTTP, frontend, packaging and recovery regressions; hardware entry points are explicitly separate |
+| `tests` | CPU, stub-runtime, HTTP, MQTT, Modbus, frontend, packaging and recovery regressions |
 | `packaging`, `scripts` | Existing immutable release, supervised rollout/recovery and PC/offboard harnesses |
-| `assets/wake`, `runtime/wake` | Frozen Amina artifact and PCM worker |
+| `assets/wake`, `runtime/wake`, `assets/voice/f2` | Frozen wake models, PCM worker and F2 speech clips |
 | `benchmarks`, `experiments` | Historical measurements and referenced regressions, not disposable by name |
 | `docs/evidence` | Published historical proof; private operational evidence/backups remain on the PC |
 | `third_party` | Vendored JSON header and license; no downloaded models |
 
-No GitHub Actions workflow is present in this baseline. Checks are run explicitly; do not interpret a merged PR as evidence of automatic CI. [Cleanup inventory and verification](docs/repository-baseline-audit.md) records what was retained and why. MQTT should extend the existing Device → Action → Binding → Connection boundary; see the architecture guide before implementation.
+Checks run explicitly. The repository has no GitHub Actions workflow. The [M19 cleanup inventory](docs/repository-baseline-audit.md) records what was retained and why.

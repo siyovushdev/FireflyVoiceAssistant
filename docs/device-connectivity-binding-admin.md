@@ -1,5 +1,7 @@
 # Device Connectivity & Binding Admin
 
+This report covers the original HTTP implementation. The transport restrictions below describe that milestone. See the [current executor list](architecture.md#execution-and-state) for MQTT and Modbus support.
+
 ## Design / impact report
 
 The production flow already was:

@@ -4,7 +4,7 @@ Read [README.md](README.md) first, then [the dated production baseline](docs/pro
 
 ## Target and boundaries
 
-Production is Linux/aarch64 on Firefly RK3588S, Ubuntu 22.04, 8 GB RAM. Keep RKLLM 1.3.0, Qwen3-4B W8A8, Runtime context 1024, separate Admin context 4096, and the 6 GiB admission / 1 GiB reserve policies. Do not change models, quantization, swap or safety thresholds as incidental cleanup. MQTT is not implemented; do not start M20 without an explicit task.
+Production is Linux/aarch64 on Firefly RK3588S, Ubuntu 22.04, 8 GB RAM. Keep RKLLM 1.3.0, Qwen3-4B W8A8, Runtime context 1024, separate Admin context 4096, and the 6 GiB admission / 1 GiB reserve policies. Do not change models, quantization, swap or safety thresholds as incidental cleanup. The M19 baseline predates MQTT. Current sources support opt-in MQTT (`FIREFLY_ENABLE_MQTT`) and Modbus TCP/RTU. Do not start M20 without an explicit task.
 
 Codex and Chromium run on the Ubuntu PC. Control Firefly over SSH. Inspect production read-only unless the owner explicitly authorizes a hardware window or activation. Never launch a competing NPU/microphone owner. Do not stop/restart production, switch release pointers, mutate ConfigStore or change the permanent unit during ordinary development. SSH credentials, tokens, private ConfigStore backups, raw user audio and model binaries must not be committed. Preserve the already tracked frozen small Amina release artifact.
 

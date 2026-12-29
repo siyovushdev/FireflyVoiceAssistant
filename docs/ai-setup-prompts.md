@@ -56,7 +56,9 @@ Explicit device introductions and a stated final device count are checked agains
 
 Every recognized timeout declaration must parse, including a later negative/malformed value after a valid one. A valid occurrence cannot hide a conflicting invalid occurrence. Unrelated topic bytes or timer wording do not declare a timeout. ConfigLoader retains the authoritative numeric range.
 
-The `SetupSourceContract` CTest includes the independent review's counterexamples, flat-text and repeated-name positive controls, explicitly inverse wire mappings, reused matching endpoints, multi-field JSON and temporary ConfigStore/SetupSession tests. Inference is forced and runtime publication is stubbed for isolated Apply; this does not claim a new Qwen/NPU or hardware run.
+The `SetupSourceContract` CTest includes the independent review's counterexamples, flat-text and repeated-name positive controls, explicitly inverse wire mappings, reused matching endpoints, multi-field JSON and temporary ConfigStore/SetupSession tests. It uses scripted inference and a runtime publication stub. Both [host builds](build-and-test.md#host-tests-with-mqtt) validate the same drafts and retries.
+
+The positive session fixtures create or inherit an enabled MQTT connection. With MQTT support, explicit Apply must save the configuration and publish once through the stub. Without it, runtime admission must reject Apply with `mqtt_unavailable` at `/connections` before any save, publication or command execution. Neither path requires a broker, NPU or device.
 
 Stage validation normalizes transport tuples before checking the same source contracts as the final decoder. A repairable command/readback/address error consumes the existing single shared format retry on its own target, before spending inference on later devices.
 
