@@ -62,6 +62,20 @@ int main(int argc,char** argv){try{
     check(result.invalidModelOutput && std::holds_alternative<actions::Unsupported>(result.action),"model identity override accepted");
     using Json = nlohmann::json;
     auto document=Json::parse(catalog->canonicalJson());
+    check(Json::parse(llm::compactContract(domain,door)) ==
+          Json{{"operation","open_entrance"},{"output","[] or null"}}, "Unexpected door schema");
+    {
+        auto limited = document;
+        for (auto& action : limited["actions"]) {
+            if (action["id"] != selected.actionId) continue;
+            action["parameters"][0]["minimum"] = 10;
+            action["parameters"][0]["maximum"] = 85;
+        }
+        runtime::DomainView dimmer(config::ConfigLoader::fromJson(limited.dump()));
+        check(Json::parse(llm::compactContract(dimmer,selected)) ==
+              Json{{"operation","brightness"},{"min",10},{"max",85},{"output","[integer] or null"}},
+              "Brightness contract lost configured bounds");
+    }
     Json parameter={{"id","label"},{"name","Метка"},{"type","string"},{"min_length",1},{"max_length",12},{"required",true},{"unit",""},{"description",""}};
     auto field=parameter;field["initial"]="start";
     document["actions"].push_back({{"id","action_label"},{"name","Назвать образец"},{"description","Задать метку"},{"operation","mock.assign.v1"},{"enabled",true},
