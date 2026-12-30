@@ -16,7 +16,7 @@ h3 { font-size: 18px; font-weight: 600; }
 small, .muted { color: var(--muted); }
 small { font-size: 12px; }
 .app-shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
-.sidebar { display: flex; flex-direction: column; padding: 36px 20px 22px; border-right: 1px solid var(--line); background: #edf1eb; height: 100vh; position: sticky; top: 0; }
+.sidebar { overflow-y: auto; display: flex; flex-direction: column; padding: 36px 20px 22px; border-right: 1px solid var(--line); background: #edf1eb; height: 100vh; position: sticky; top: 0; }
 .brand { display: flex; align-items: center; gap: 10px; font-size: 26px; letter-spacing: -1px; color: #203e2f; font-weight: 650; padding: 0 8px; }
 .brand:hover { text-decoration: none; }
 .brand-mark { background: #254e39; color: #e3f1c6; display: grid; place-items: center; height: 33px; width: 33px; border-radius: 10px; font-size: 25px; }

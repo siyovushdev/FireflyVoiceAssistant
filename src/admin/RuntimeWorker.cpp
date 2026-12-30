@@ -6,6 +6,7 @@
 #include "AdminBuild.h"
 #include "DialogueOperations.h"
 #include "AdminSetupDocument.h"
+#include "CloudPrivacy.h"
 #include "AdminSetupPlanning.h"
 #include "firefly/admin/AdminRequestPolicy.h"
 #include "../Text.h"
@@ -121,11 +122,11 @@ Json executionJson(const execution::ExecutionResult& result) {
         {"current", result.current ? stateJson(*result.current) : Json(nullptr)},
         {"error", result.error}, {"timestamp_ms", result.timestampMs}};
 }
-Json commandJson(const std::string& input, const GenerationResult& result) {
+Json commandJson(const std::string& input, const GenerationResult& result, bool cloud) {
     const auto& command = result.command;
     Json reply = {{"ok", command.error.empty() || command.domainRejected || command.path == CommandPath::GroundingRejected}, {"input", input},
         {"route", command.path == CommandPath::FastPath ? "deterministic" :
-            command.path == CommandPath::LlmFallback ? "rkllm" : command.path == CommandPath::GroundingRejected ? "grounding_rejected" : "input_rejected"},
+            command.path == CommandPath::LlmFallback ? (cloud ? "cloud" : "rkllm") : command.path == CommandPath::GroundingRejected ? "grounding_rejected" : "input_rejected"},
         {"result", Json::parse(llm::structuredResult(command.action))},
         {"candidate", Json::parse(llm::structuredResult(command.candidate))},
         {"safety_result", Json::parse(llm::structuredResult(command.safeCandidate))},
@@ -140,7 +141,7 @@ Json commandJson(const std::string& input, const GenerationResult& result) {
         {"latency_ms", command.latencyMs}, {"revision", result.generation->domain.snapshot()->configuration().revision},
         {"hash", result.generation->domain.snapshot()->contentHash()}};
     if (command.path == CommandPath::LlmFallback && result.guardError.empty()) {
-        reply["raw_rkllm"] = command.rawOutput;
+        reply[cloud ? "raw_cloud" : "raw_rkllm"] = command.rawOutput;
         reply["llm_context"] = result.generation->requestPrompt(input);
     }
     if (!command.error.empty() && !command.domainRejected && command.path != CommandPath::GroundingRejected) {
@@ -193,6 +194,7 @@ std::string RuntimeWorker::handle(std::string_view bytes) {
             else if (method == "setup_restore") generations_.prepareRestore();
             else generations_.finishRestore();
             reply = {{"ok",true}};
+            if (method == "setup_enter" && model_.cloudSetup()) reply["cloud_setup"] = true;
         } else if (method == "apply" || method == "preflight") {
             members(request, {"method", "configuration"});
             auto catalog = config::ConfigLoader::fromJson(request.at("configuration").dump());
@@ -226,6 +228,9 @@ std::string RuntimeWorker::handle(std::string_view bytes) {
             members(request,fields);
             const auto input = request.at("text").get<std::string>();
             validateSetupDocumentInput(input);
+            const bool cloud = model_.cloudSetup();
+            // Includes the staged transport planner and the short rename path.
+            if (cloud) validateCloudInput(input);
             const auto catalog = config::ConfigLoader::fromJson(request.at("configuration").dump());
             const auto normalized=detail::lowercase(input);
             const auto words=detail::words(normalized);
@@ -287,6 +292,7 @@ std::string RuntimeWorker::handle(std::string_view bytes) {
                 const runtime::DomainView selectedDomain(catalog);
                 const auto& selected=*selectedDomain.device(grounding.devices.front());
                 if(!selected.roomId)throw std::runtime_error("Укажите зону устройства для переименования");
+                if (cloud) validateCloudInput(selected.name);
                 const auto namingVerb=normalized.rfind("назови");
                 const auto nameRequest=namingVerb==std::string::npos?input:input.substr(namingVerb+std::string("назови").size());
                 const std::string instructions=R"(Извлеки НОВОЕ имя. Пользователь передаёт желаемое название в произвольном падеже. Ответ только JSON {"name":"..."}. Приведи желаемое название в именительный падеж. Не добавляй к существительному другие слова. Только если имя выражено одним прилагательным, добавь к нему тип выбранного устройства. Не выбирай другое устройство и не меняй возможности. DATA — старое имя выбранного устройства: )"+Json(selected.name).dump();
@@ -305,8 +311,8 @@ std::string RuntimeWorker::handle(std::string_view bytes) {
                 [&](const std::string& prompt,std::string_view original,int budget,const RuntimeGenerations::SuggestionDecoder& decode,int retries) {
                     return Json::parse(generations_.structuredDocumentSuggestion(prompt,original,budget,decode,retries));
                 });
-            else reply = Json::parse(generations_.structuredDocumentSuggestion(setupDocumentPrompt(catalog,input,request.at("focus"),contextLocation),input,768,[&](std::string_view raw) {
-                return decodeSetupDocument(raw,catalog,input,request.at("focus"),contextLocation);
+            else reply = Json::parse(generations_.structuredDocumentSuggestion(setupDocumentPrompt(catalog,input,request.at("focus"),contextLocation,cloud),input,768,[&](std::string_view raw) {
+                return decodeSetupDocument(raw,catalog,input,request.at("focus"),contextLocation,cloud);
             }));
         } else if (method == "language_profile") {
             members(request, request.contains("initial_location")
@@ -316,7 +322,7 @@ std::string RuntimeWorker::handle(std::string_view bytes) {
             const auto catalog = config::ConfigLoader::fromJson(request.at("configuration").dump());
             const auto entity = request.at("entity").get<std::string>();
             const auto id = request.at("id").get<std::string>();
-            reply = Json::parse(generations_.structuredSuggestion(languageProfilePrompt(catalog, entity, id, initialLocation),
+            reply = Json::parse(generations_.structuredSuggestion(languageProfilePrompt(catalog, entity, id, initialLocation, model_.cloudSetup()),
                 "Предложи языковой профиль.", 256, [&](std::string_view raw) { return decodeLanguageProfile(raw, catalog, entity, id, initialLocation); }));
             reply["saved"] = false; reply["applied"] = false;
         } else if (method == "plan" || method == "action_draft" || method == "copilot") {
@@ -330,12 +336,14 @@ std::string RuntimeWorker::handle(std::string_view bytes) {
                     throw config::ConfigError("stale_proposal", "/draft_hash",
                         "Copilot draft_hash does not match the submitted configuration. Regenerate.");
             }
-            const auto prompt = method == "plan" ? planPrompt() : method == "copilot" ? copilotPrompt(candidate)
-                : actionDraftPrompt(candidate,request.at("target").get<std::string>());
             const auto input = request.at(method == "action_draft" ? "name" : "text").get<std::string>();
+            const bool cloud = model_.cloudSetup();
+            if (cloud) validateCloudInput(input);
+            const auto prompt = method == "plan" ? planPrompt() : method == "copilot" ? copilotPrompt(candidate, cloud)
+                : actionDraftPrompt(candidate,request.at("target").get<std::string>(), cloud);
             const int budget = 384;
             reply = Json::parse(generations_.structuredSuggestion(prompt,input,budget,[&](std::string_view raw) {
-                return method == "plan" ? decodePlan(raw,candidate) : method == "copilot" ? decodeCopilotProposal(raw,candidate) :
+                return method == "plan" ? decodePlan(raw,candidate,cloud) : method == "copilot" ? decodeCopilotProposal(raw,candidate,cloud) :
                     decodeActionDraft(raw,candidate,request.at("target").get<std::string>(),input);
             }));
             if ((method == "plan" || method == "copilot") && reply.contains("suggestion")) {
@@ -350,9 +358,11 @@ std::string RuntimeWorker::handle(std::string_view bytes) {
             }
         } else if (method == "draft") {
             members(request, {"method", "entity", "name"});
+            if (model_.cloudSetup()) validateCloudInput(request.at("name").get_ref<const std::string&>());
             reply = Json::parse(generations_.draft(request.at("entity").get<std::string>(), request.at("name").get<std::string>()));
         } else if (method == "suggest") {
             members(request, {"method", "entity", "name"});
+            if (model_.cloudSetup()) validateCloudInput(request.at("name").get_ref<const std::string&>());
             const auto start = std::chrono::steady_clock::now();
             const auto entity = request.at("entity").get<std::string>();
             reply = Json::parse(generations_.structuredSuggestion(suggestionPrompt(entity),
@@ -376,7 +386,7 @@ std::string RuntimeWorker::handle(std::string_view bytes) {
             const CommandGuard guard{hash, actions::GenericAction(expected.at("action_id").get<std::string>(), expected.at("target_id").get<std::string>(), std::move(arguments))};
             const auto admitted = generations_.beginRequest();
             const auto result = admitted->process(input, execution::ExecutionIntent::Production, "admin-device", &guard);
-            reply = commandJson(input, result);
+            reply = commandJson(input, result, model_.cloudCommands());
             remember(reply.dump(), "admin-device");
         } else if (method == "test") {
             if (request.contains("production")) members(request, {"method", "text", "execute", "production"});
@@ -394,7 +404,7 @@ std::string RuntimeWorker::handle(std::string_view bytes) {
                     ? execution::ExecutionIntent::Production
                     : execution::ExecutionIntent::Playground;
             const auto result = admitted->process(input, intent, request.value("production", false) ? "admin-production" : "admin-test");
-            reply = commandJson(input, result);
+            reply = commandJson(input, result, model_.cloudCommands());
             remember(reply.dump(), request.value("execute", false) ?
                 (request.value("production", false) ? "admin-production" : "playground") : "preview");
         } else if (method == "poll_state") {
@@ -510,7 +520,7 @@ voice::VoiceResult RuntimeWorker::processVoice(voice::SpeechRecognizer& recogniz
                 const auto first = raw.find_first_not_of(" \t\r\n"), last = raw.find_last_not_of(" \t\r\n");
                 raw = first == std::string::npos ? "null" : raw.substr(first, last - first + 1);
                 const std::string kind = raw == "[1]" ? "state" : raw == "[2]" ? "on_list" : raw == "[3]" ? "last_action" : raw == "[4]" ? "failure" : raw == "[5]" ? "capabilities" : "unsupported";
-                std::cerr << ("OPERATIONAL_QUESTION classifier=rkllm kind=" + kind + " facts_generated=false\n");
+                std::cerr << (std::string("OPERATIONAL_QUESTION classifier=") + (model_.cloudCommands() ? "cloud" : "rkllm") + " kind=" + kind + " facts_generated=false\n");
                 if (raw == "[1]") return dialogue::Question::State;
                 if (raw == "[2]") return dialogue::Question::OnList;
                 if (raw == "[3]") return dialogue::Question::LastAction;
@@ -528,7 +538,7 @@ voice::VoiceResult RuntimeWorker::processVoice(voice::SpeechRecognizer& recogniz
             }
             const auto dispatched=generation.executor->production().steadyNowMs();
             const auto result = request->process(text, execution::ExecutionIntent::Production, "voice");
-            voiceCommand = commandJson(std::string(text), result).dump();
+            voiceCommand = commandJson(std::string(text), result, model_.cloudCommands()).dump();
             remember(voiceCommand, "voice");
             const auto diagnostic = Json::parse(voiceCommand);
             const std::string rejection = diagnostic.value("rejection_stage", std::string{}).empty() ? "unsupported" : diagnostic.value("rejection_stage", std::string{});

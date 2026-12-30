@@ -2,6 +2,9 @@
 #include "firefly/admin/NetworkPolicy.h"
 #include "firefly/admin/RuntimeWorker.h"
 #include "RuntimeModel.h"
+#ifdef FIREFLY_ENABLE_CLOUD
+#include "SelectableModel.h"
+#endif
 #include "firefly/admin/AdminTranscriber.h"
 #include "firefly/config/ConfigLoader.h"
 #ifdef FIREFLY_WITH_VOICE
@@ -55,11 +58,17 @@ int main(int argc, char** argv) {
         wakeConfig.modelPath = (wakeData / "amina-v3.tflite").string();
         unsigned short port = 8080;
         bool voice = false, wakeSttConfirmation = false;
+#ifdef FIREFLY_ENABLE_CLOUD
+        std::string aiDirectory;
+#endif
         for (int i = 1; i < argc; ++i) {
             const std::string flag(argv[i]);
             if (flag == "--help") {
                 std::cout << "firefly-demo --store DIR --model FILE [--admin-model FILE] [--init-config FILE]\n"
                     "  [--admin-bind 127.0.0.1] [--admin-port 8080]\n"
+#ifdef FIREFLY_ENABLE_CLOUD
+                    "  [--ai-models-dir PRIVATE_DIR] (outside --store, owned by this user, mode 0700)\n"
+#endif
                     "  [--stt-model-dir DIR] [--tts-model-dir DIR] (accepted F2 assets)\n"
                     "  [--voice --vad-model FILE --audio-device plughw:CARD=Array,DEV=0]\n"
                     "  [--wake-enabled true|false] [--wake-model FILE] [--wake-python EXECUTABLE]\n"
@@ -78,6 +87,9 @@ int main(int argc, char** argv) {
             if (++i == argc) throw std::invalid_argument("Missing option value");
             const std::string value(argv[i]);
             if (flag == "--store") storePath = value;
+#ifdef FIREFLY_ENABLE_CLOUD
+            else if (flag == "--ai-models-dir") aiDirectory = value;
+#endif
             else if (flag == "--init-config") initial = value;
             else if (flag == "--admin-bind") bind = value;
             else if (flag == "--model") modelPath = value;
@@ -186,7 +198,14 @@ int main(int argc, char** argv) {
         auto resources = std::make_shared<firefly::SetupResources>();
 #endif
         firefly::admin::RuntimeModel model(modelPath, adminModel, resources);
+#ifdef FIREFLY_ENABLE_CLOUD
+        // libcurl uses CURLOPT_NOSIGNAL on worker threads.
+        if (!aiDirectory.empty()) std::signal(SIGPIPE, SIG_IGN);
+        firefly::admin::SelectableModel selected(model, aiDirectory, storePath);
+        firefly::admin::RuntimeWorker runtime(selected);
+#else
         firefly::admin::RuntimeWorker runtime(model);
+#endif
         runtime.setWakeInputDefaults(wakeConfig.afterBeepOnly, wakeSttConfirmation);
         firefly::admin::LocalRuntimeClient client(runtime);
         firefly::admin::Api api(store, client, nullptr);

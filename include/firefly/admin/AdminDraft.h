@@ -13,13 +13,13 @@ std::string suggestionPrompt(std::string_view entity);
 std::string templatesJson();
 // initialLocation is internal to first setup enrichment of a new location.
 // It replaces only the generated "в + name" placeholder, never reviewed profiles.
-std::string languageProfilePrompt(config::Catalog, std::string_view entity, std::string_view id, bool initialLocation = false);
+std::string languageProfilePrompt(config::Catalog, std::string_view entity, std::string_view id, bool initialLocation = false, bool cloud = false);
 std::string decodeLanguageProfile(std::string_view raw, config::Catalog, std::string_view entity, std::string_view id, bool initialLocation = false);
 std::string draftPrompt(std::string_view entity, std::string_view group);
 std::string decodeDraftGroup(std::string_view raw, std::string_view entity, std::string_view group);
 std::string planPrompt();
-std::string decodePlan(std::string_view raw, config::Catalog candidate);
-std::string actionDraftPrompt(config::Catalog candidate, std::string_view targetId);
+std::string decodePlan(std::string_view raw, config::Catalog candidate, bool cloud = false);
+std::string actionDraftPrompt(config::Catalog candidate, std::string_view targetId, bool cloud = false);
 std::string decodeActionDraft(std::string_view raw, config::Catalog candidate, std::string_view targetId, std::string_view name);
 // Strict, bounded JSON decoding. No extraction, markdown stripping or repair.
 std::string decodeSuggestion(std::string_view raw, std::string_view entity = {});

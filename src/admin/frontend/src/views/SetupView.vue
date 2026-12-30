@@ -32,8 +32,8 @@ const proposalTargets = computed(() => {
     <p>Опишите систему, проверьте предложения и примите их в план. Применение — отдельное подтверждение. AI и распознавание речи не управляют оборудованием.</p>
     <div v-if="!session?.active" class="inline-actions"><button class="primary" :disabled="setupBusy" @click="setup.startSetup()">Начать настройку</button><button v-if="session?.configuration && session.status !== 'applied'" :disabled="setupBusy" @click="setup.startSetup(true)">Восстановить серверный черновик</button><RouterLink to="/devices">Настроить вручную</RouterLink></div>
     <p v-if="session?.active && !owned" class="notice warning">Сессия принадлежит другому браузеру. Доступен только просмотр; захват не выполняется.</p>
-    <p v-if="session?.status === 'entry_failed'" class="notice warning" role="alert">Не удалось подготовить локальный AI. Автоматического повтора нет; проверьте состояние ассистента.</p>
-    <ForegroundStatus v-if="transitioning && !setupBusy" :label="entering ? 'Подготавливаем локальный AI… Это может занять некоторое время.' : 'Подготавливаем план или восстанавливаем ассистента…'" />
+    <p v-if="session?.status === 'entry_failed'" class="notice warning" role="alert">Не удалось подготовить модель ИИ. Автоматического повтора нет; проверьте состояние ассистента.</p>
+    <ForegroundStatus v-if="transitioning && !setupBusy" :label="entering ? 'Подготавливаем модель ИИ… Это может занять некоторое время.' : 'Подготавливаем план или восстанавливаем ассистента…'" />
     <template v-if="owned"><div class="inline-actions"><button :disabled="!canCancel" @click="setup.cancelSetup()">Завершить настройку без Apply</button><button :disabled="!setup.ready.value || !!manual.task.value" @click="manual.prepare()">Сохранить и применить</button></div>
         <p v-if="messagePending || session?.status === 'planning'" role="status" data-testid="setup-planning-progress">{{ cancelRequested ? 'Остановка запрошена. Ждём завершения текущего шага…' : progressLabel }}</p>
         <fieldset :aria-busy="setupBusy || transitioning" :disabled="transitioning || setupBusy" class="setup-fields">

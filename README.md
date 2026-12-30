@@ -1,10 +1,12 @@
 # Firefly Voice Assistant
 
-Local Russian voice assistant for Firefly RK3588S (8 GB, Ubuntu 22.04/aarch64). The assistant listens for «Амина», transcribes the command with Zipformer and resolves it using deterministic matching or local Qwen3-4B. SafetyGate and domain validation run before device execution. Vue Web Admin manages devices, connections and a private AI Setup draft. Review and explicit Apply control publication.
+Local Russian voice assistant for Firefly RK3588S (8 GB, Ubuntu 22.04/aarch64). The assistant listens for «Амина», transcribes the command with Zipformer and resolves it using deterministic matching or, by default, local Qwen3-4B. SafetyGate and domain validation run before device execution. Vue Web Admin manages devices, connections and a private AI Setup draft. Review and explicit Apply control publication.
 
 Start with the [architecture](docs/architecture.md), [build and isolated tests](docs/build-and-test.md), [M19 production baseline](docs/production-baseline.md) and [release and recovery guide](docs/release-procedure.md). Agents must also read [AGENTS.md](AGENTS.md).
 
 ## Current source
+
+[Настройки ИИ](docs/cloud-models.md) lets you choose a model independently for commands and AI Setup. Both start on Firefly. Optional OpenAI and OpenRouter profiles require a [cloud-enabled build](docs/build-and-test.md#optional-cloud-models) and a private settings directory.
 
 | Transport | Commands and independent state | Build |
 | --- | --- | --- |
@@ -28,7 +30,7 @@ M19 remains **PARTIAL_PASS**. Real Admin4096 Setup/Apply, instrumented voice ON 
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080 firefly@192.168.68.111
 ```
 
-Keep the tunnel open and visit `http://127.0.0.1:18080/`. Browsing does not pause voice. Starting **AI Настройка** temporarily transfers resources to Admin Qwen. **Завершить настройку без Apply** restores Runtime without applying the draft. **Сохранить и применить** changes the active configuration. Do not use production as an offline test backend.
+Keep the tunnel open and visit `http://127.0.0.1:18080/`. Browsing does not pause voice. Starting **AI Настройка** pauses command processing. Local Setup temporarily transfers resources to Admin Qwen. **Завершить настройку без Apply** restores Runtime without applying the draft. **Сохранить и применить** changes the active configuration. Do not use production as an offline test backend.
 
 ## Quick PC verification
 

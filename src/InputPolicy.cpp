@@ -1,5 +1,6 @@
 #include "firefly/InputPolicy.h"
 #include <cstdint>
+#include <stdexcept>
 namespace firefly {
 bool validInput(std::string_view input) {
     if (input.empty() || input.size() > MaxInputBytes ||
@@ -27,6 +28,24 @@ bool validInput(std::string_view input) {
         if (code < minimum || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return false;
     }
     return true;
+}
+std::string commandEnvelope(std::string_view original, std::string_view contract) {
+    // The contract is constructed from the admitted immutable catalog, never from
+    // model output. Escape user data, including chat delimiters, inside JSON.
+    if (!validInput(original) || contract.empty() || contract.size() > 1024 ||
+        contract.find('\0') != std::string_view::npos)
+        throw std::invalid_argument("Invalid command envelope");
+    std::string quoted = "\"";
+    for (unsigned char c : original) {
+        if (c == '<') quoted += "\\u003c";
+        else if (c == '"' || c == '\\') { quoted += '\\'; quoted += c; }
+        else if (c < 32) { const char* hex = "0123456789abcdef"; quoted += "\\u00"; quoted += hex[c >> 4]; quoted += hex[c & 15]; }
+        else quoted += c;
+    }
+    quoted += '"';
+    std::string schema;
+    for (char c : contract) { if (c == '<') schema += "\\u003c"; else schema += c; }
+    return "{\"schema\":" + schema + ",\"text\":" + quoted + "}";
 }
 bool readInputLine(std::istream& stream, std::string& line) {
     line.clear();

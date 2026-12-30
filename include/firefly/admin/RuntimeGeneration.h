@@ -22,6 +22,10 @@ public:
     virtual void useAdminContext(const std::string& prompt, int) { useContext(prompt); }
     virtual void useAdminDocumentContext(const std::string& prompt, int budget) { useAdminContext(prompt, budget); }
     virtual bool setupRequired() const { return false; }
+    virtual bool cloudCommands() const { return false; }
+    virtual bool cloudSetup() const { return false; }
+    // Empty request reads the public selection. Credentials stay in-process.
+    virtual std::string aiModels(std::string_view) { return {}; }
     virtual void enterSetup() { throw std::runtime_error("Setup profile unavailable"); }
     virtual void leaveSetup(const std::string& prompt) { useContext(prompt); }
     virtual std::string inferAdmin(std::string_view text) { return infer(text); }
@@ -103,6 +107,7 @@ public:
     SetupMode setupMode() const { return setupMode_.load(); }
     bool setupBlocked() const { return setupMode() != SetupMode::Running; }
     const char* setupModeName() const;
+    std::string aiModels(std::string_view body);
     void enterSetup();
     void prepareRestore();
     void finishRestore();

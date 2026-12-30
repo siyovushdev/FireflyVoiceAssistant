@@ -1,6 +1,7 @@
 #pragma once
 #include "Json.h"
 #include "AdminSetupDocument.h"
+#include "CloudPrivacy.h"
 #include "firefly/config/ConfigStore.h"
 #include "firefly/admin/AdminCopilot.h"
 #include "firefly/admin/AdminDraft.h"
@@ -134,7 +135,10 @@ public:
                 catch (...) { entryRunning_=false;active_=false;data_["status"]="entry_failed";persist();throw; }
                 auto result=view();result["session_id"]=owner_;return result;
             }
-            try { invoke({{"method","setup_enter"}}); data_["status"]=data_.value("message_incomplete",false)?"planning_failed":"editing"; }
+            try {
+                cloudSetup_ = invoke({{"method","setup_enter"}}).value("cloud_setup", false);
+                data_["status"]=data_.value("message_incomplete",false)?"planning_failed":"editing";
+            }
             catch (...) { active_=false; data_["status"]="entry_failed"; persist(); throw; }
             heartbeat_=Clock::now(); persist(); auto result=view(); result["session_id"]=owner_; return result;
         }
@@ -191,6 +195,9 @@ public:
             // Admit the complete clarification/document before persisting any
             // incomplete checkpoint. Oversized input remains freely editable.
             validateMessage(plannedText);
+            // A resumed local draft may contain network details in an earlier
+            // clarification. Check the full text before storage or sentence splitting.
+            if (cloudSetup_) validateCloudInput(plannedText);
             auto checkpoint=data_;
             checkpoint["messages"].push_back(text); checkpoint["last_request"]=id;
             checkpoint["message_incomplete"]=true;
@@ -301,8 +308,16 @@ public:
             }
         } else if (route == "apply") {
             if (data_.value("message_incomplete",false) || data_.at("status")!="editing" || !data_["questions"].empty()) throw std::runtime_error("incomplete_setup_plan");
-            for(const auto* category:{"rooms","devices"})for(auto& entity:data_["configuration"].at(category))
-                if(entity.contains("metadata") && entity["metadata"].value("origin",std::string())=="local_ai")entity["metadata"]["confirmed"]=true;
+            // The v2 schema calls externally generated entries "imported".
+            // Confirm only imports created in this draft, even after a local resume.
+            for (const auto* category : {"rooms","devices"}) for (auto& entity : data_["configuration"].at(category)) {
+                if (!entity.contains("metadata")) continue;
+                const auto origin = entity["metadata"].value("origin",std::string());
+                const auto& focus = data_["focus"];
+                if (origin == "local_ai" || (origin == "imported" &&
+                    std::find(focus.begin(), focus.end(), entity.at("id")) != focus.end()))
+                    entity["metadata"]["confirmed"] = true;
+            }
             const auto candidate=config::ConfigLoader::fromJson(data_.at("configuration").dump());
             RuntimeGeneration admission(candidate);
             // Direct legacy SetupSession instances without a credential guard
@@ -369,6 +384,7 @@ private:
     std::string path_,owner_;
     mutable std::mutex mutex_; std::atomic<bool> active_{false};
     std::thread entryWorker_;
+    bool cloudSetup_ = false; // Selected on every start/resume, never trusted from the draft.
     bool entryRunning_=false; // Protected by mutex_; heavy runtime entry holds no session lock.
     std::shared_ptr<const Json> published_;
     std::shared_ptr<const std::string> publishedOwner_;
@@ -382,11 +398,16 @@ private:
     void enterInBackground() {
         // call_ returns only runtime data; unlike invoke it does not mutate the
         // draft while heartbeats/cancellation access it under mutex_.
-        bool entered=false;
-        try { entered=call_({{"method","setup_enter"}}).value("ok",false); }
+        bool entered=false, cloud=false;
+        try {
+            const auto response = call_({{"method","setup_enter"}});
+            entered = response.value("ok", false);
+            cloud = response.value("cloud_setup", false);
+        }
         catch (...) { /* Runtime entry already owns its failure restoration. */ }
         std::lock_guard<std::mutex> lock(mutex_);
         entryRunning_=false;
+        cloudSetup_ = cloud;
         try {
             if(!entered) { active_=false;data_["status"]="entry_failed";persist();return; }
             const auto now=Clock::now();

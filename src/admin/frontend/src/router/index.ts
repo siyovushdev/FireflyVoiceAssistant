@@ -1,5 +1,6 @@
 import SetupView from '../views/SetupView.vue';
 import ConnectionsView from '../views/ConnectionsView.vue';
+import AiModelsView from '../views/AiModelsView.vue';
 import AdvancedView from '../views/AdvancedView.vue';
 import DiagnosticsView from '../views/DiagnosticsView.vue';
 import PlaygroundView from '../views/PlaygroundView.vue';
@@ -16,6 +17,7 @@ export const navigation = [
     { path: '/zones', title: 'Зоны', number: '02' },
     { path: '/devices', title: 'Устройства', number: '03' },
     { path: '/states', title: 'Состояния', number: '04' },
+    { path: '/settings/ai', title: 'Настройки ИИ', number: '05' },
     { path: '/connections', title: 'Подключения', number: '06' },
     { path: '/advanced', title: 'Дополнительно', number: '07' },
     { path: '/diagnostics', title: 'Диагностика', number: '08' },
@@ -30,6 +32,7 @@ export const router = createRouter({
         { path: '/devices', component: DevicesView, meta: { title: 'Устройства' } },
         { path: '/devices/:id', component: DeviceDetailView, meta: { title: 'Устройство' } },
         { path: '/states', component: StatesView, meta: { title: 'Состояния' } },
+        { path: '/settings/ai', component: AiModelsView, meta: { title: 'Настройки ИИ', modelSettings: true } },
         { path: '/connections', component: ConnectionsView, meta: { title: 'Подключения' } },
         { path: '/advanced', component: AdvancedView, meta: { title: 'Дополнительно' } },
         { path: '/advanced/playground', component: PlaygroundView, meta: { title: 'Command Playground' } },

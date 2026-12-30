@@ -343,7 +343,7 @@ HttpReply Api::handle(std::string_view method, std::string_view path, std::strin
                 return {409,"application/json; charset=utf-8",failure("setup_failed","",error.what()).dump()};
             }
         }
-        const std::map<std::string, std::string> routes{{"/api/admin/language-profile", "POST"}, {"/api/admin/plan", "POST"}, {"/api/admin/copilot", "POST"}, {"/api/admin/copilot/accept", "POST"}, {"/api/admin/transcribe", "POST"}, {"/api/admin/action-draft", "POST"}, {"/api/admin/templates", "GET"}, {"/api/admin/draft", "POST"}, {"/api/config/migrate", "POST"}, {"/api/admin/id", "POST"}, {"/api/admin/suggest", "POST"}, {"/api/config/diff", "POST"},
+        const std::map<std::string, std::string> routes{{"/api/ai/models", "GET POST"}, {"/api/admin/language-profile", "POST"}, {"/api/admin/plan", "POST"}, {"/api/admin/copilot", "POST"}, {"/api/admin/copilot/accept", "POST"}, {"/api/admin/transcribe", "POST"}, {"/api/admin/action-draft", "POST"}, {"/api/admin/templates", "GET"}, {"/api/admin/draft", "POST"}, {"/api/config/migrate", "POST"}, {"/api/admin/id", "POST"}, {"/api/admin/suggest", "POST"}, {"/api/config/diff", "POST"},
             {"/api/config/export", "GET"}, {"/api/config/import", "POST"}, {"/api/config/revision", "POST"},
             {"/api/config/restore-candidate", "POST"}, {"/api/dashboard", "GET"}, {"/api/devices/state", "GET"},
             {"/api/connections/test", "POST"}, {"/api/connections/probe", "POST"}, {"/api/mqtt/credentials", "GET POST PUT DELETE"}, {"/api/mqtt/local-broker", "GET POST"}, {"/api/devices/command", "POST"}, {"/api/devices/poll", "POST"},
@@ -355,6 +355,31 @@ HttpReply Api::handle(std::string_view method, std::string_view path, std::strin
         if ((" " + route->second + " ").find(" " + std::string(method) + " ") == std::string::npos)
             throw ApiError(405, "method_not_allowed", "", "HTTP method is not supported for this endpoint.");
         if (method == "GET" && !body.empty()) throw std::invalid_argument("Unexpected body");
+        if (path == "/api/ai/models") {
+            std::unique_lock<std::mutex> gate(impl_->brokerControlOperation, std::defer_lock);
+            if (method == "POST") {
+                if (body.empty() || body.size() > 4096)
+                    throw ApiError(422, "ai_models_invalid", "", "Некорректный запрос настройки моделей.");
+                if (!gate.try_lock() || impl_->health.snapshot().stopping)
+                    throw ApiError(409, "ai_models_busy", "", "Повторите после завершения текущей операции.");
+                if (impl_->setup->active())
+                    throw ApiError(409, "setup_in_progress", "", "Сначала завершите AI Настройку.");
+            }
+            // Do not route credentials through the serialized worker IPC or any
+            // operation that caches the request or returns the home configuration.
+            try {
+                auto result = impl_->runtime.aiModels(body);
+                if (!result.empty()) return {200, "application/json; charset=utf-8", std::move(result)};
+            } catch (const config::ConfigError& e) {
+                const int code = e.code == "ai_models_conflict" || e.code == "ai_models_busy" ? 409 :
+                    e.code == "ai_models_storage" ? 500 : e.code == "ai_models_provider" ? 502 : 422;
+                throw ApiError(code, e.code, "", e.what());
+            }
+            if (method == "POST") throw ApiError(503, "ai_models_unavailable", "", "Облачные модели не подключены.");
+            reply = {{"ok",true},{"enabled",false},{"local_label","Локальная модель Firefly"},
+                     {"commands","local"},{"setup","local"},{"profiles",Json::array()},{"version",0}};
+            return {200, "application/json; charset=utf-8", reply.dump()};
+        }
         if (path == "/api/voice/stop") {
             const auto control = parseMessage(body, true); members(control, {});
             // HttpServer already enforced loopback/same-origin mutation guards.

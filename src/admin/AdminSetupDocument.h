@@ -5,6 +5,7 @@
 #include "firefly/runtime/DomainView.h"
 #include "../Text.h"
 #include "AdminSetupSource.h"
+#include "CloudPrivacy.h"
 #include <regex>
 
 namespace firefly::admin {
@@ -256,20 +257,29 @@ inline void requireExplicitCoverage(const Json& candidate,std::string_view input
         }
     }
 }
-inline Json compactCatalog(config::Catalog catalog) {
+inline Json compactCatalog(config::Catalog catalog, bool cloud = false) {
     const auto value = Json::parse(catalog->canonicalJson());
-    Json out = {{"zones",Json::array()},{"devices",Json::array()},{"connections",Json::array()}};
-    for (const auto& room : value.at("rooms")) out["zones"].push_back(room.at("name"));
+    Json out = {{"zones",Json::array()},{"devices",Json::array()}};
+    const auto name = [cloud](const Json& entity) -> const Json& {
+        if (cloud) validateCloudInput(entity.at("name").get_ref<const std::string&>());
+        return entity.at("name");
+    };
+    for (const auto& room : value.at("rooms")) out["zones"].push_back(name(room));
     for (const auto& device : value.at("devices")) {
         Json room = nullptr;
         for (const auto& r : value.at("rooms")) if (device.at("room_id") == r.at("id")) room = r.at("name");
         Json actions = Json::array();
         for (const auto& action : value.at("actions"))
             if (std::find(device.at("action_ids").begin(),device.at("action_ids").end(),action.at("id"))!=device.at("action_ids").end())
-                actions.push_back(action.at("name"));
-        out["devices"].push_back({{"zone",room},{"name",device.at("name")},{"actions",actions},{"state",device.value("state",Json::array())}});
+                actions.push_back(name(action));
+        auto state = device.value("state", Json::array());
+        if (cloud) state = cloudFieldSchema(state);
+        out["devices"].push_back({{"zone",room},{"name",name(device)},{"actions",actions},{"state",state}});
     }
-    for (auto connection : value.value("connections",Json::array())) { connection.erase("id"); out["connections"].push_back(connection); }
+    if (!cloud) {
+        out["connections"] = Json::array();
+        for (auto connection : value.value("connections",Json::array())) { connection.erase("id"); out["connections"].push_back(connection); }
+    }
     return out;
 }
 inline Json rejection(std::string explanation) {
@@ -624,7 +634,7 @@ inline void validatePowerSources(const Json& operations,config::Catalog catalog,
 }
 }
 
-inline std::string setupDocumentPrompt(config::Catalog catalog, std::string_view input = {}, const Json& focus=Json::array(), const std::string& contextLocation={}) {
+inline std::string setupDocumentPrompt(config::Catalog catalog, std::string_view input = {}, const Json& focus=Json::array(), const std::string& contextLocation={}, bool cloud=false) {
     const auto text=detail::lowercase(input);
     const bool mqtt=text.find("mqtt")!=std::string::npos;
     const bool http=text.find("http")!=std::string::npos;
@@ -673,7 +683,7 @@ MQTT payloads are strings with exact case: ON is not on. HTTP bodies are JSON ob
 For existing devices only, use the original typed operations: ["connection",name,settings_object], ["binding",zone,device,"ON" or "OFF",connection_name,settings_object], ["observe",zone,device,connection_name,settings_object]. Preserve their catalog schema; if uncertain ask. Never replace an existing device with power_setup.
 Return the full plan as valid JSON. Names stay in the user's language.)";
     }
-    prompt+="\nCATALOG="+setup_document::compactCatalog(catalog).dump();
+    prompt+="\nCATALOG="+setup_document::compactCatalog(catalog,cloud).dump();
     if(!focus.empty()||!contextLocation.empty()) {
         const auto full=Json::parse(catalog->canonicalJson());Json selected=Json::array();
         for(const auto& room:full.at("rooms"))if(room.at("id")==contextLocation||std::find(focus.begin(),focus.end(),room.at("id"))!=focus.end())selected.push_back({{"zone",room.at("name")}});
@@ -686,12 +696,12 @@ Return the full plan as valid JSON. Names stay in the user's language.)";
     return prompt;
 }
 
-inline std::string decodeSetupDocument(std::string_view raw, config::Catalog catalog, std::string_view input, const Json& focus = Json::array(), const std::string& contextLocation={}) {
+inline std::string decodeSetupDocument(std::string_view raw, config::Catalog catalog, std::string_view input, const Json& focus = Json::array(), const std::string& contextLocation={}, bool cloud = false) {
     validateSetupDocumentInput(input);
     if (raw.size()>16384) throw std::invalid_argument("Setup document result too large");
     auto wire=parseMessage(raw,true);
     if(wire.contains("question")||wire.contains("unsupported"))
-        return decodeSetupCopilotProposal(expandDialogueOperations(raw).dump(),catalog);
+        return decodeSetupCopilotProposal(expandDialogueOperations(raw).dump(),catalog,cloud);
     members(wire,wire.contains("complete")?std::set<std::string>{"ops","complete"}:std::set<std::string>{"ops"});
     if(!wire.at("ops").is_array()||wire.at("ops").empty()||wire.at("ops").size()>12)
         throw std::invalid_argument("Complete plan requires 1..12 operations; never truncate a larger request");
@@ -822,7 +832,7 @@ inline std::string decodeSetupDocument(std::string_view raw, config::Catalog cat
     if(rawTcp||transportMention("udp")||transportMention("can"))
         return setup_document::rejection("Указанный транспорт не поддержан этим планом; уточните весь запрос без него.").dump();
     const auto proposal=Json{{"status","ok"},{"summary","Подготовлен полный план. Проверьте объекты, возможности и подключения перед применением."},{"operations",operations}};
-    auto result=Json::parse(decodeSetupCopilotProposal(proposal.dump(),catalog));
+    auto result=Json::parse(decodeSetupCopilotProposal(proposal.dump(),catalog,cloud));
     if(result.contains("configuration")) {
         // Preserve the existing full-catalog target guard for newly created
         // devices while allowing a complete multi-room document.

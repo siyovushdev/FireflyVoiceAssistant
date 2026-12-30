@@ -23,6 +23,7 @@ public:
     voice::WakeInputPolicy wakeInputPolicy() const;
     void speechStatus(std::string state, std::string error = {});
     bool setupBlocked() const { return generations_.setupBlocked(); }
+    std::string aiModels(std::string_view body) { return generations_.aiModels(body); }
     void setAudioDrain(std::function<void()> drain) { generations_.setAudioDrain(std::move(drain)); }
 private:
     void remember(std::string diagnostic, const char* source);
@@ -48,6 +49,7 @@ public:
     // Local setup closes admission before waiting for a currently accepted
     // operation. Serialized IPC must retain its transport lock.
     virtual bool concurrentSetupEntry() const { return false; }
+    virtual std::string aiModels(std::string_view) { return {}; }
     // Audio-only cancellation can bypass a long local command/Setup request.
     // Legacy IPC retains its existing serialized transport fallback.
     virtual bool cancelSpeech() { return false; }
@@ -58,6 +60,7 @@ public:
     std::string call(std::string_view message) override { return worker_.handle(message); }
     std::string observe() const override { return worker_.observe(); }
     bool concurrentSetupEntry() const override { return true; }
+    std::string aiModels(std::string_view body) override { return worker_.aiModels(body); }
     bool cancelSpeech() override { worker_.cancelSpeech(); return true; }
 private:
     RuntimeWorker& worker_;

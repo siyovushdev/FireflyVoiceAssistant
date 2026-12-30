@@ -23,7 +23,7 @@ std::optional<Json> suggestionAttempts(ContextModel& model, const std::string& p
     for (int attempt = 1; attempt <= 2; ++attempt) {
         if (stopping) throw std::runtime_error("Runtime stopping");
         std::string retryHint = "\nПредыдущий ответ отклонён.";
-        if (attempt > 1 && !trace.empty() && trace.back().contains("error") && trace.back().at("error").is_string()) {
+        if (!model.cloudSetup() && attempt > 1 && !trace.empty() && trace.back().contains("error") && trace.back().at("error").is_string()) {
             const auto& reason = trace.back().at("error").get_ref<const std::string&>();
             if (!reason.empty() && reason.size() <= 240) retryHint = "\nПредыдущий ответ отклонён (" + reason + ").";
         }
@@ -328,6 +328,14 @@ const char* RuntimeGenerations::setupModeName() const {
     case SetupMode::Degraded: return "RESTART_REQUIRED";
     }
     return "RESTART_REQUIRED";
+}
+std::string RuntimeGenerations::aiModels(std::string_view body) {
+    if (body.empty()) return model_.aiModels(body);
+    std::unique_lock<std::timed_mutex> lock(operation_, std::try_to_lock);
+    if (!lock || stopping_ || setupBlocked())
+        throw config::ConfigError("ai_models_busy", "", "Завершите настройку или дождитесь окончания текущей команды.");
+    Busy busy(busy_);
+    return model_.aiModels(body);
 }
 void RuntimeGenerations::enterSetup() {
     auto expected = SetupMode::Running;

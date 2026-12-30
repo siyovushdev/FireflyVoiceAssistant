@@ -88,12 +88,12 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     await until(() => js('!!JSON.parse(sessionStorage.getItem("firefly-v2-setup-owner") || "{}").token'), 'owner persisted before entry finishes');
     const entryToken = await js('JSON.parse(sessionStorage.getItem("firefly-v2-setup-owner")).token');
     assert.equal((await api('/api/setup/status')).status, 'entering');
-    assert.match(await text(), /Подготавливаем локальный AI/);
+    assert.match(await text(), /Подготавливаем модель ИИ/);
     assert.ok(await js('document.querySelector(".setup-fields").disabled'));
     assert.ok(await js('document.querySelector("main .manual-toolbar button").disabled'));
     assert.equal(await js('[...document.querySelectorAll("main button")].some(b => b.textContent === "Начать настройку" && !b.disabled)'),false);
     await reloadPage();
-    await until(async () => (await text()).includes('Подготавливаем локальный AI'), 'reload preparation state');
+    await until(async () => (await text()).includes('Подготавливаем модель ИИ'), 'reload preparation state');
     await until(() => js('!!document.querySelector(".setup-fields")'), 'same owner after reload');
     assert.equal(await js('JSON.parse(sessionStorage.getItem("firefly-v2-setup-owner")).token'),entryToken);
     assert.doesNotMatch(await text(), /другим браузером|принадлежит другому браузеру/);

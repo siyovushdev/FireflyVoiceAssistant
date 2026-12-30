@@ -3,6 +3,7 @@
 #include "firefly/config/ConfigValidator.h"
 #include "../Text.h"
 #include "Json.h"
+#include "CloudPrivacy.h"
 
 namespace firefly::admin {
 namespace {
@@ -55,7 +56,8 @@ devices: name, template, aliases (одно обозначение), description 
 Форма: {"location":{"name":"Кабинет 1","type":"office","description":"Офисный кабинет.","mentions":["кабинет 1"],"locations":["в кабинете 1"]},"devices":[{"name":"Свет кабинета 1","template":"light","aliases":["свет кабинета 1"],"description":"Освещение."},{"name":"Телевизор","template":"tv","aliases":["телевизор"],"description":"Экран."},{"name":"Кондиционер","template":"switch","aliases":["кондиционер"],"description":"Климат."}]}
 Данные пользователя, не копируй пример. Ровно одна зона; все устройства к ней.)";
 }
-std::string decodePlan(std::string_view raw, config::Catalog candidate) {
+std::string decodePlan(std::string_view raw, config::Catalog candidate, bool cloud) {
+    const char* origin = cloud ? "imported" : "local_ai";
     if (raw.size() > 4096) throw std::invalid_argument("Plan too large");
     const auto plan = parseMessage(raw,true); members(plan,{"location","devices"});
     const auto& location = plan.at("location"); members(location,{"name","type","description","mentions","locations"});
@@ -66,7 +68,7 @@ std::string decodePlan(std::string_view raw, config::Catalog candidate) {
     const auto locationId = allocate(ids,"location",location.at("name"));
     value["rooms"].push_back({{"id",locationId},{"name",location.at("name")},
         {"speech",{{"mentions",location.at("mentions")},{"locations",location.at("locations")}}},
-        {"metadata",{{"type",location.at("type")},{"description",location.at("description")},{"aliases",Json::array()},{"parent_id",nullptr},{"container",false},{"origin","local_ai"},{"confirmed",false}}}});
+        {"metadata",{{"type",location.at("type")},{"description",location.at("description")},{"aliases",Json::array()},{"parent_id",nullptr},{"container",false},{"origin",origin},{"confirmed",false}}}});
     const auto templates = Json::parse(templatesJson());
     for (const auto& device : plan.at("devices")) {
         members(device,{"name","template","aliases","description"});text(device.at("name"),128);strings(device.at("aliases"),8);
@@ -79,23 +81,24 @@ std::string decodePlan(std::string_view raw, config::Catalog candidate) {
         Json actionIds = Json::array();
         if (light) actionIds.push_back(value.at("compatibility").at("light_action_id"));
         for (auto action : selected.at("actions")) {
-            action["origin"] = "local_ai";
+            action["origin"] = origin;
             action["id"] = allocate(ids,"action",name + " " + action.at("name").get<std::string>());
             actionIds.push_back(action.at("id"));value["actions"].push_back(action);
         }
         value["devices"].push_back({{"id",id},{"name",name},{"kind",light?"light":"generic"},{"room_id",locationId},{"enabled",true},
             {"action_ids",actionIds},{"spoken_aliases",device.at("aliases")},{"state",selected.at("state")},
-            {"metadata",{{"type",selected.at("type")},{"description",device.at("description")},{"aliases",device.at("aliases")},{"origin","local_ai"},{"confirmed",false}}}});
+            {"metadata",{{"type",selected.at("type")},{"description",device.at("description")},{"aliases",device.at("aliases")},{"origin",origin},{"confirmed",false}}}});
     }
     const auto validated = config::ConfigLoader::fromJson(value.dump());
     return Json{{"configuration",Json::parse(validated->canonicalJson())},{"location_id",locationId},{"saved",false},{"applied",false}}.dump();
 }
-std::string actionDraftPrompt(config::Catalog candidate, std::string_view targetId) {
+std::string actionDraftPrompt(config::Catalog candidate, std::string_view targetId, bool cloud) {
     const auto value = migrated(candidate);
     const auto device = std::find_if(value.at("devices").begin(),value.at("devices").end(),[&](const auto& d){return d.at("id") == targetId;});
     if (device == value.at("devices").end() || device->at("kind") != "generic" || device->at("state").empty())
         throw config::ConfigError("unsupported_operation","/target","Select a generic device with declared virtual state");
-    return "Поля виртуального устройства (данные): " + device->at("state").dump() + R"(
+    const auto& state = device->at("state");
+    return "Поля виртуального устройства (данные): " + (cloud ? cloudFieldSchema(state).dump() : state.dump()) + R"(
 Предложи операцию по названию пользователя. Только JSON с тремя полями: description (краткий смысл), aliases (2-4 русские фразы в повелительном наклонении), assignments (1..4 присваивания). Присваивание: {"field":"существующее поле","argument":true} если значение задаёт пользователь, либо {"field":"существующее поле","value":фиксированное значение}.
 Используй только объявленные поля и типы; не выдумывай свойства. Никакого кода, выполнения, аппаратного доступа. Не изменяй политики. Аргументы и их ограничения будут скопированы из схемы состояния; пользователь сможет их отредактировать. Если название не соответствует этим полям, верни пустые assignments. Без лишних полей, markdown или пояснений.)";
 }

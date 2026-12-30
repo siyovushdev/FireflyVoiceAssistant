@@ -23,6 +23,23 @@ Host mode requires `BUILD_TESTING=ON` and excludes the real assistant and voice 
 
 This configuration excludes RKLLM-linked fixtures, native ALSA/Sherpa targets, `ProductionPackaging` (requires the native appliance and bundled dependencies) and `AminaStreamingBackend` (requires the frozen wake Python). Unsetting `DISPLAY` omits four Chromium tests. Report browser and native checks separately from the host results.
 
+## Optional cloud models
+
+Build the frontend as above. For [independent command and AI Setup profiles](cloud-models.md), add `-DFIREFLY_ENABLE_CLOUD=ON` to a new host or assistant build configuration. The default is OFF. This option requires Web Admin, libcurl with HTTPS and asynchronous DNS, and a CA bundle. On Ubuntu use `libcurl4-openssl-dev` and `ca-certificates`. Host tests also need Python 3 and the `openssl` executable.
+
+```sh
+env -u DISPLAY cmake -S . -B build/host-cloud \
+  -DFIREFLY_HOST_OFFLINE_TESTS=ON \
+  -DFIREFLY_BUILD_ASSISTANT=OFF -DFIREFLY_BUILD_VOICE=OFF \
+  -DFIREFLY_BUILD_CONFIG_TOOLS=ON -DFIREFLY_BUILD_ADMIN=ON \
+  -DFIREFLY_ENABLE_CLOUD=ON -DFIREFLY_ENABLE_MQTT=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build/host-cloud -j2
+env -u FIREFLY_OWNER_ACCEPTED -u DISPLAY ctest --test-dir build/host-cloud \
+  -R '^(CloudChat|CloudModelSelection|SetupDocument|SetupSourceContract)$' --output-on-failure
+```
+
+`CloudChat` redirects libcurl to an isolated loopback HTTPS fixture. `CloudModelSelection` uses temporary stores and synthetic model replies for all four local/cloud combinations. These checks require no real API key. The integrated `firefly-demo` also needs [a private directory and startup flag](cloud-models.md#подготовка-firefly). The standalone `firefly-admin` editor shows local mode only.
+
 ## Host tests with MQTT
 
 Build the frontend as above. Provide `mosquitto.h` and libmosquitto locally, then configure a separate build directory from the repository root.

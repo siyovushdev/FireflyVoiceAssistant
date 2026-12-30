@@ -297,22 +297,7 @@ std::string RkllmEngine::inferAdmin(std::string_view step) {
     } catch (...) { impl_->ready = false; impl_->resetOutput(); throw; }
 }
 std::string RkllmEngine::inferCommand(std::string_view original, std::string_view contract) {
-    // The contract is constructed from the admitted immutable catalog, never from
-    // model output. Escape user data, including chat delimiters, inside JSON.
-    if (!validInput(original) || contract.empty() || contract.size() > 1024 ||
-        contract.find('\0') != std::string_view::npos)
-        throw std::invalid_argument("Invalid command envelope");
-    std::string quoted = "\"";
-    for (unsigned char c : original) {
-        if (c == '<') quoted += "\\u003c";
-        else if (c == '"' || c == '\\') { quoted += '\\'; quoted += c; }
-        else if (c < 32) { const char* hex = "0123456789abcdef"; quoted += "\\u00"; quoted += hex[c >> 4]; quoted += hex[c & 15]; }
-        else quoted += c;
-    }
-    quoted += '"';
-    std::string schema;
-    for (char c : contract) { if (c == '<') schema += "\\u003c"; else schema += c; }
-    const std::string envelope = "{\"schema\":" + schema + ",\"text\":" + quoted + "}";
+    const auto envelope = commandEnvelope(original, contract);
     std::lock_guard<std::mutex> lock(impl_->requestMutex);
     impl_->resetOutput();
     if (!impl_->ready) throw std::runtime_error("RKLLM engine not ready; restart required");

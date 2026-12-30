@@ -1,6 +1,8 @@
 #include "Support.h"
 #include "AdminSetupDocument.h"
+#include "firefly/admin/AdminDraft.h"
 #include "AdminSetupPlanning.h"
+#include "SetupSession.h"
 #include "firefly/config/ConfigStore.h"
 #include <iostream>
 using namespace firefly::admin;
@@ -53,6 +55,95 @@ int main(int argc,char** argv) {
         priorConnection["connections"][0]["mqtt"]["credentials_id"]="iot_credentials";
         priorConnection["bindings"]=Json::array();priorConnection["observations"]=Json::array();
         const auto priorCatalog=admin_test::catalog(priorConnection);
+        {
+            // Exercise the real worker and prompt builders, with no network or device access.
+            struct CloudModel : admin_test::Model {
+                bool cloudSetup() const override { return true; }
+                bool setupRequired() const override { return true; }
+                void enterSetup() override {}
+            } cloud;
+            RuntimeWorker worker(cloud);
+            const auto invoke = [&](const Json& request) { return Json::parse(worker.handle(request.dump())); };
+            check(invoke({{"method","apply"},{"configuration",Json::parse(empty->canonicalJson())}}).at("ok") &&
+                  invoke({{"method","setup_enter"}}).at("cloud_setup"), "cloud test enters Setup");
+            const auto message = [&](const std::string& text) {
+                return invoke({{"method","dialogue"},{"configuration",priorConnection},{"text",text},{"focus",Json::array()}});
+            };
+            for (const std::string input : {"Добавь устройство по MQTT", "Создай HTTP запрос", "Адрес 192.168.11.44",
+                     "Создай лампу 192.168.11.44", "Лампа по адресу fd00::1","Лампа hub.example.org", "Мой API_KEY=private",
+                     "Настрой Modbus порт 502", "Bearer private", "Задай токен private", "Укажи credentials_id iot_credentials"}) {
+                const auto blocked = message(input);
+                check(!blocked.at("ok").get<bool>() && blocked.at("errors").at(0).at("code") == "cloud_private_input",
+                      "sensitive user input refused before cloud inference");
+            }
+            check(!message("Создай " + std::string(1900,'x') + " MQTT").at("ok").get<bool>() && cloud.inferences == 0,
+                  "transport planner cannot disclose the full document or catalog");
+            cloud.raw = R"({"complete":true,"ops":[["location","Кабинет"]]})";
+            check(message("Создай зону Кабинет. Без подключений.").at("ok") && cloud.inferences == 1,
+                  "logical setup still reaches the cloud model");
+            const auto logical = setup_document::compactCatalog(priorCatalog, true);
+            check(cloud.prompt.find("CATALOG=" + logical.dump()) != std::string::npos && !logical.contains("connections")
+                  && logical.at("devices").at(0).at("name") == "Свет" && !logical.at("devices").at(0).at("state").at(0).contains("initial"),
+                  "cloud prompt uses only names, actions and safe field schemas");
+            const auto copilot = copilotPrompt(priorCatalog, true);
+            for (const auto* secret : {"127.0.0.1", "iot_credentials", "Брокер", "home/light", "1883"})
+                check(cloud.prompt.find(secret) == std::string::npos && copilot.find(secret) == std::string::npos,
+                      "cloud setup and copilot omit connection details");
+            check(setupDocumentPrompt(priorCatalog).find("iot_credentials") != std::string::npos &&
+                  copilotPrompt(priorCatalog).find("iot_credentials") != std::string::npos, "local prompts keep the full connection catalog");
+            const auto& device = priorConnection.at("devices").at(0);
+            check(actionDraftPrompt(priorCatalog, device.at("id").get<std::string>(), true).find("\"initial\"") == std::string::npos,
+                  "cloud action prompt omits initial values");
+            const auto& action = priorConnection.at("actions").at(0);
+            const auto language = languageProfilePrompt(priorCatalog, "action", action.at("id").get<std::string>(), false, true);
+            check(language.find("DATA: " + Json{{"name",action.at("name")}}.dump()) != std::string::npos,
+                  "cloud language follow-up includes only the entity name");
+        }
+        {
+            bool cloud = true;
+            int calls = 0;
+            SetupSession session(store, [&](const Json& request) {
+                Json reply{{"ok",true}};
+                if (request.at("method") == "setup_enter" && cloud) reply["cloud_setup"] = true;
+                if (request.at("method") == "dialogue") {
+                    ++calls;
+                    reply["suggestion"] = {{"status","ambiguous"},{"summary","Уточните зону."}};
+                }
+                return reply;
+            });
+            auto state = session.handle("start", Json::object());
+            const auto send = [&](const std::string& text, bool atomic) {
+                return session.handle("message", {{"session_id",state.at("session_id")},{"version",state.at("version")},
+                    {"request_id",cloud ? "remote" : "local"},{"text",text},{"atomic_message",atomic}});
+            };
+            const auto refused = [&](const std::string& text) {
+                try { send(text, false); }
+                catch (const firefly::config::ConfigError& e) { return e.code == "cloud_private_input"; }
+                return false;
+            };
+            check(refused("Создай зону. Лампа 192.168.11.44") && calls == 0 &&
+                  session.handle("status", {}).at("version") == 0, "legacy sentence splitting cannot split an address across requests");
+            session.handle("cancel", {{"session_id",state.at("session_id")}});
+            cloud = false; // Legacy entry reply omits cloud_setup.
+            state = session.handle("start", Json::object());
+            check(send(mqttText, true).at("status") == "clarification_required" && calls == 1, "local mode accepts an explicit network request");
+            session.handle("cancel", {{"session_id",state.at("session_id")}});
+            cloud = true;
+            state = session.handle("resume", {{"async_enter",true}});
+            // The async status is published before its final fsync releases the
+            // session lock. Retry only explicit refusals prior to admission.
+            bool blocked = false;
+            for (int wait = 0; wait < 200; ++wait) {
+                try { blocked = refused("Кухня"); break; }
+                catch (const std::runtime_error& error) {
+                    const std::string reason = error.what();
+                    if (reason != "setup_entering" && reason != "setup_busy") throw;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+            }
+            check(blocked && calls == 1, "cloud resume blocks a clarification carrying an earlier local network request");
+            session.handle("cancel", {{"session_id",state.at("session_id")}});
+        }
         const auto edit=Json::parse(decodeSetupDocument(R"({"ops":[["connection","Брокер",{"type":"mqtt","network":{"host":"127.0.0.2","port":1883}}]],"complete":true})",priorCatalog,"Измени MQTT Брокер host 127.0.0.2 port 1883"));
         check(edit.at("configuration").at("connections")[0].at("mqtt").at("credentials_id")=="iot_credentials" &&
               edit.at("configuration").at("connections")[0].at("enabled")==false,"partial connection edit preserves credentials reference and disabled state");

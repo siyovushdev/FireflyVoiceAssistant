@@ -6,16 +6,16 @@ This overview describes the current source tree. The [M19 production baseline](p
 
 ```text
 ALSA / reSpeaker → Amina wake → command capture → Silero VAD → Russian Zipformer STT
-  → original text → LanguageIndex / conservative parser / scoped Runtime Qwen
+  → original text → LanguageIndex / conservative parser / selected command model
   → typed GenericAction → SafetyGate → domain validation
   → BindingResolver → ExecutorRegistry → HTTP / MQTT / Modbus TCP or RTU
 ```
 
-By default, the assistant beeps before listening for a command. [Inline commands](voice-input-modes.md) allow speech to continue after the wake word. Optional STT confirmation checks the wake candidate in either mode. A change of active configuration discards stale captures. [Operational questions and F2 speech](operational-voice-dialogue.md) have separate controls. Questions bypass command execution. Qwen can classify a question, while runtime facts, history and device observations supply the answer.
+By default, the assistant beeps before listening for a command. [Inline commands](voice-input-modes.md) allow speech to continue after the wake word. Optional STT confirmation checks the wake candidate in either mode. A change of active configuration discards stale captures. [Operational questions and F2 speech](operational-voice-dialogue.md) have separate controls. Questions bypass command execution. The command model can classify a question, while runtime facts, history and device observations supply the answer.
 
 Each command uses one `RuntimeGeneration` with an immutable validated Catalog, DomainView, LanguageIndex (`language_atoms_v2_location_grammar`) and executors. Invalid or ambiguous index matches stop immediately. On a miss, `CommandEngine` tries deterministic parsing before model fallback. SafetyGate checks the candidate against the original text and can only preserve or reject it.
 
-Runtime uses a 1024-token context. Configuration selects the compact argument contract (`[integer]`, `[]`, `null`). [Power intent](qwen-power-intent-mvp.md) limits Qwen to `[0]`, `[1]` or `null` for one grounded device with a unique ON/OFF pair. Structured mode uses strict JSON. Legacy `D`, `L|…` and `U` remain at compatibility/debug interfaces. Regression tests use `src/legacy` and `tests/reference`.
+Local Runtime uses a 1024-token context. Configuration selects the compact argument contract (`[integer]`, `[]`, `null`). [Power intent](qwen-power-intent-mvp.md) limits the model to `[0]`, `[1]` or `null` for one grounded device with a unique ON/OFF pair. Structured mode uses strict JSON. Legacy `D`, `L|…` and `U` remain at compatibility/debug interfaces. Regression tests use `src/legacy` and `tests/reference`.
 
 ## Execution and state
 
@@ -33,7 +33,9 @@ An accepted command can set **Predicted** state. Only a validated independent ob
 
 `firefly-demo` hosts Runtime and the C++ HTTP server with embedded, hash-verified Vue assets. Node runs at build time only. Admin binds to `127.0.0.1`, checks same-origin mutations and supports access through an SSH tunnel. `/api/status` distinguishes stored and active revisions and reports `needs_apply`.
 
-[Resource-Aware Setup](m19-resource-aware-setup.md) blocks new commands, drains voice and releases command STT/VAD and Runtime RKLLM before loading Admin4096 under the 6 GiB admission and 1 GiB reserve policies. The single RKLLM owner guard applies within the process. Operators must preserve exclusive NPU and microphone access across processes.
+[Model settings](cloud-models.md) select independent command and AI Setup profiles. With cloud support enabled, `SelectableModel` routes model requests through the same decoders and guards as local inference. `/api/ai/models` changes the selection between requests. A cloud Setup session blocks commands and keeps local Runtime loaded for validation and restoration.
+
+Local [Resource-Aware Setup](m19-resource-aware-setup.md) blocks new commands, drains voice and releases command STT/VAD and Runtime RKLLM before loading Admin4096 under the 6 GiB admission and 1 GiB reserve policies. The single RKLLM owner guard applies within the process. Operators must preserve exclusive NPU and microphone access across processes.
 
 [AI Setup](ai-setup-prompts.md) validates proposed operations against the request and catalog in a private, versioned draft. For each device, the server checks the proposed transport, ON/OFF mappings and independent readback against the supplied details. Unresolved questions block Apply. Planning and review issue no device commands.
 

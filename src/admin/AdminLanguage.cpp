@@ -2,6 +2,7 @@
 #include "firefly/config/LanguageProfile.h"
 #include "firefly/llm/PowerIntent.h"
 #include "Json.h"
+#include "CloudPrivacy.h"
 #include <algorithm>
 namespace firefly::admin {
 namespace {
@@ -16,12 +17,13 @@ bool locationSeed(const Json& data) {
     return data.at("speech").at("locations") == Json::array({"в " + config::normalizeLanguageAtom(data.at("name").get<std::string>())});
 }
 }
-std::string languageProfilePrompt(config::Catalog catalog, std::string_view entity, std::string_view id, bool initialLocation) {
+std::string languageProfilePrompt(config::Catalog catalog, std::string_view entity, std::string_view id, bool initialLocation, bool cloud) {
     auto data = entityData(catalog, entity, id);
     // Device IDs, action IDs and state values are not spoken designations.
     // Keep them out of the linguistic task instead of inviting invented aliases.
-    if (entity == "device") data = Json{{"name", data.at("name")}};
-    if (initialLocation && entity == "location" && locationSeed(data)) data["speech"]["locations"] = Json::array();
+    if (cloud) validateCloudInput(data.at("name").get_ref<const std::string&>());
+    if (cloud || entity == "device") data = Json{{"name", data.at("name")}};
+    else if (initialLocation && entity == "location" && locationSeed(data)) data["speech"]["locations"] = Json::array();
     const auto shape = entity == "location"
         ? R"({"aliases":["..."],"mentions":["..."],"locations":["..."]})"
         : R"({"aliases":["..."]})";

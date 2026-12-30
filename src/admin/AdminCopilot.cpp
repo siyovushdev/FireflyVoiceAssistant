@@ -6,6 +6,7 @@
 #include "../Text.h"
 #include "../config/Platform.h"
 #include "Json.h"
+#include "CloudPrivacy.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -192,12 +193,15 @@ void removeExclusiveActions(Json& value, const Json& device) {
         actions.erase(std::remove_if(actions.begin(), actions.end(), [&](const Json& a) { return a.at("id") == id; }), actions.end());
     }
 }
-std::string scopedInventory(const Json& value) {
+std::string scopedInventory(const Json& value, bool cloud) {
     std::string out = "DRAFT:\nL:";
     for (const auto& room : value.at("rooms")) {
         out.append("\n").append(room.at("name").get<std::string>());
-        out.append("|").append(room.at("speech").at("mentions").dump());
-        out.append("|").append(room.at("speech").at("locations").dump());
+        if (cloud) validateCloudInput(room.at("name").get_ref<const std::string&>());
+        else {
+            out.append("|").append(room.at("speech").at("mentions").dump());
+            out.append("|").append(room.at("speech").at("locations").dump());
+        }
     }
     out.append("\nD:");
     for (const auto& device : value.at("devices")) {
@@ -207,12 +211,14 @@ std::string scopedInventory(const Json& value) {
             for (const auto& room : value.at("rooms"))
                 if (room.at("id") == device.at("room_id")) { roomName = room.at("name").get<std::string>(); break; }
         }
+        if (cloud) validateCloudInput(device.at("name").get_ref<const std::string&>());
         out.append("\n").append(device.at("name").get<std::string>());
         out.append("@").append(roomName);
         out.append("/").append(device.at("kind").get<std::string>());
         if (device.contains("state") && device.at("state").is_array())
             for (const auto& field : device.at("state")) {
                 if (!field.contains("id")) continue;
+                if (cloud) validateCloudInput(field.at("id").get_ref<const std::string&>());
                 out.append(" ").append(field.at("id").get<std::string>());
                 if (field.contains("minimum") && field.contains("maximum")) {
                     const auto formatBound = [](const Json& n) {
@@ -235,7 +241,8 @@ std::string scopedInventory(const Json& value) {
             "Draft inventory exceeds Copilot context budget; narrow the request or reduce draft size.");
     return out;
 }
-void applyOperation(Json& value, std::set<std::string>& ids, const Json& op, const Json& templates) {
+void applyOperation(Json& value, std::set<std::string>& ids, const Json& op, const Json& templates, bool cloud) {
+    const char* origin = cloud ? "imported" : "local_ai";
     requireText(op.at("op"), 64);
     const auto kind = op.at("op").get<std::string>();
     if (kind == "rename_system") {
@@ -252,7 +259,7 @@ void applyOperation(Json& value, std::set<std::string>& ids, const Json& op, con
         value["rooms"].push_back({{"id", locationId}, {"name", op.at("name")},
             {"speech", {{"mentions", mentions}, {"locations", locations}}},
             {"metadata", {{"type", op.at("type")}, {"description", op.at("description")}, {"aliases", Json::array()},
-                {"parent_id", nullptr}, {"container", false}, {"origin", "local_ai"}, {"confirmed", false}}}});
+                {"parent_id", nullptr}, {"container", false}, {"origin", origin}, {"confirmed", false}}}});
     } else if (kind == "create_device") {
         for (const auto* key : {"op", "location", "name", "template", "description"})
             if (!op.contains(key)) throw std::invalid_argument(std::string("Missing field ") + key);
@@ -279,7 +286,7 @@ void applyOperation(Json& value, std::set<std::string>& ids, const Json& op, con
         Json actionIds = Json::array();
         if (light) actionIds.push_back(value.at("compatibility").at("light_action_id"));
         for (auto action : selected.at("actions")) {
-            action["origin"] = "local_ai";
+            action["origin"] = origin;
             action["id"] = allocate(ids, "action", name + " " + action.at("name").get<std::string>());
             actionIds.push_back(action.at("id"));
             value["actions"].push_back(action);
@@ -288,7 +295,7 @@ void applyOperation(Json& value, std::set<std::string>& ids, const Json& op, con
             {"room_id", location ? location->at("id") : Json(nullptr)}, {"enabled", true}, {"action_ids", actionIds},
             {"spoken_aliases", aliases}, {"state", selected.at("state")},
             {"metadata", {{"type", selected.at("type")}, {"description", op.at("description")},
-                {"aliases", aliases}, {"origin", "local_ai"}, {"confirmed", false}}}});
+                {"aliases", aliases}, {"origin", origin}, {"confirmed", false}}}});
     } else if (kind == "add_brightness") {
         members(op,{"op","device","location"});
         requireText(op.at("device"),128);requireText(op.at("location"),128);
@@ -566,9 +573,7 @@ std::string draftFingerprint(config::Catalog draft) {
     return draft->contentHash();
 }
 
-std::string copilotPrompt(config::Catalog draft) {
-    const auto value = migrated(draft);
-    auto scope = scopedInventory(value);
+static std::string physicalInventory(const Json& value) {
     Json physical = {{"devices",Json::array()},{"connections",value.value("connections",Json::array())}};
     for (const auto& device : value.at("devices")) {
         Json actions = Json::array();
@@ -577,7 +582,13 @@ std::string copilotPrompt(config::Catalog draft) {
         physical["devices"].push_back({{"id",device.at("id")},{"name",device.at("name")},
             {"actions",actions},{"state",device.value("state",Json::array())}});
     }
-    scope += "\nBinding IDs (existing capabilities only):" + physical.dump();
+    return "\nBinding IDs (existing capabilities only):" + physical.dump();
+}
+
+std::string copilotPrompt(config::Catalog draft, bool cloud) {
+    const auto value = migrated(draft);
+    auto scope = scopedInventory(value, cloud);
+    if (!cloud) scope += physicalInventory(value);
     return std::string(R"(Admin Copilot. Только JSON.
 {"status":"ok|ambiguous|unsupported","summary":"…","operations":[{"op":"…"}]}
 Каждый element operations — плоский объект с discriminator "op" (строка). Пример:
@@ -608,7 +619,7 @@ HTTP-подключение: только из явно указанных по�
 )") + scope;
 }
 
-static std::string decodeCopilot(std::string_view raw, config::Catalog draft, bool document) {
+static std::string decodeCopilot(std::string_view raw, config::Catalog draft, bool document, bool cloud) {
     if (raw.size() > (document ? 16384 : 4096)) throw std::invalid_argument("Copilot proposal too large");
     const auto baseHash = draftFingerprint(draft);
     const auto proposal = parseMessage(raw, true);
@@ -652,7 +663,7 @@ static std::string decodeCopilot(std::string_view raw, config::Catalog draft, bo
     const auto before = value.dump();
     const auto templates = Json::parse(templatesJson());
     try {
-        for (const auto& op : proposal.at("operations")) applyOperation(value, ids, op, templates);
+        for (const auto& op : proposal.at("operations")) applyOperation(value, ids, op, templates, cloud);
     } catch (const CopilotRejection& rejection) {
         return Json{{"rejected", true}, {"status", rejection.status}, {"code", rejection.code},
             {"summary", rejection.what()}, {"operations", Json::array()},
@@ -667,8 +678,8 @@ static std::string decodeCopilot(std::string_view raw, config::Catalog draft, bo
         {"summary", proposal.at("summary")}, {"operations", proposal.at("operations")},
         {"base_hash", baseHash}, {"saved", false}, {"applied", false}}.dump();
 }
-std::string decodeCopilotProposal(std::string_view raw, config::Catalog draft) { return decodeCopilot(raw, std::move(draft), false); }
-std::string decodeSetupCopilotProposal(std::string_view raw, config::Catalog draft) { return decodeCopilot(raw, std::move(draft), true); }
+std::string decodeCopilotProposal(std::string_view raw, config::Catalog draft, bool cloud) { return decodeCopilot(raw, std::move(draft), false, cloud); }
+std::string decodeSetupCopilotProposal(std::string_view raw, config::Catalog draft, bool cloud) { return decodeCopilot(raw, std::move(draft), true, cloud); }
 
 std::string acceptCopilotProposal(std::string_view currentDraftJson, std::string_view proposalJson) {
     const auto current = config::ConfigLoader::fromJson(std::string(currentDraftJson));
