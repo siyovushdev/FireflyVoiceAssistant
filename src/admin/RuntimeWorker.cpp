@@ -143,7 +143,7 @@ Json commandJson(const std::string& input, const GenerationResult& result, bool 
         {"hash", result.generation->domain.snapshot()->contentHash()}};
     if (command.path == CommandPath::LlmFallback && result.guardError.empty()) {
         reply[cloud ? "raw_cloud" : "raw_rkllm"] = command.rawOutput;
-        if (command.llmTimings.task == "power_plan") reply["llm_context"] = powerPlanPrompt();
+        if (command.llmTimings.task == "power_plan") reply["llm_context"] = powerPlanPrompt(*result.generation, cloud);
         else if (command.llmTimings.task == "relative_brightness") reply["llm_context"] = "relative_brightness";
         else if (command.error.empty()) reply["llm_context"] = result.generation->requestPrompt(input);
     }

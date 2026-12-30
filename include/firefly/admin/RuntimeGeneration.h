@@ -2,6 +2,7 @@
 #include "firefly/CommandEngine.h"
 #include "firefly/llm/LlmContext.h"
 #include "firefly/llm/CompactActionDecoder.h"
+#include "firefly/llm/PowerIntent.h"
 #include <memory>
 #include <mutex>
 #include <atomic>
@@ -40,6 +41,12 @@ public:
     virtual std::string inferAdmin(std::string_view text) { return infer(text); }
     virtual std::string inferenceMetrics() const { return "{}"; }
 };
+// The prompt and its code-to-action mapping must have exactly the same lifetime.
+struct PowerCatalog {
+    explicit PowerCatalog(const runtime::DomainView& domain);
+    std::vector<llm::PowerIntentScope> options;
+    std::string contract, localPrompt;
+};
 class RuntimeGeneration final {
 public:
     explicit RuntimeGeneration(config::Catalog catalog, std::uint64_t id = 0, llm::CommandProtocol protocol = llm::CommandProtocol::Structured);
@@ -49,6 +56,7 @@ public:
     // ExecutionIntent — never by bindings.empty() or diagnostic source strings.
     const std::shared_ptr<execution::BoundDeviceExecutor> executor;
     const runtime::DomainView domain;
+    const PowerCatalog powerCatalog;
     const DeterministicParser parser;
     const std::shared_ptr<const language::LanguageIndex> languageIndex;
     const std::string prompt;

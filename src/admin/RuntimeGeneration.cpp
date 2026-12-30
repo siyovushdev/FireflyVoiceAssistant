@@ -171,7 +171,7 @@ std::string RuntimeGeneration::requestPrompt(std::string_view original) const {
 }
 
 RuntimeGeneration::RuntimeGeneration(config::Catalog catalog, std::uint64_t generationId, llm::CommandProtocol mode)
-    : id(generationId), protocol(mode), executor(std::make_shared<execution::BoundDeviceExecutor>(catalog)), domain(std::move(catalog)), parser(domain), languageIndex(language::LanguageCompiler::compile(domain.snapshot())), prompt(llm::generateContext(domain).systemPrompt()), targetContexts(contexts(domain, mode)) {
+    : id(generationId), protocol(mode), executor(std::make_shared<execution::BoundDeviceExecutor>(catalog)), domain(std::move(catalog)), powerCatalog(domain), parser(domain), languageIndex(language::LanguageCompiler::compile(domain.snapshot())), prompt(llm::generateContext(domain).systemPrompt()), targetContexts(contexts(domain, mode)) {
     // Enabling editable deny/disable policy would be a separate consumer change.
     // Do not accept configuration whose policy the current pipeline ignores.
     for (const auto& effective : domain.snapshot()->effectiveActions())
@@ -189,13 +189,10 @@ std::shared_ptr<const RuntimeGeneration> RuntimeGenerations::current() const {
 }
 namespace {
 // Keep the next local command's system prompt resident after admission,
-// Setup and read-only questions. Per-request catalog data is never cached.
+// Setup and read-only questions. Catalog changes create a new generation.
 std::string idlePrompt(const RuntimeGeneration& generation, const ContextModel& model) {
-    const auto& catalog = generation.domain.snapshot()->configuration();
-    if (model.aiFirst() && !model.cloudCommands() && catalog.schemaVersion == 2 &&
-        std::any_of(catalog.devices.begin(), catalog.devices.end(), [&](const auto& device) {
-            return llm::powerChoices(generation.domain,device).has_value();
-        })) return powerPlanPrompt();
+    if (model.aiFirst() && !model.cloudCommands() && !generation.powerCatalog.options.empty())
+        return powerPlanPrompt(generation, false);
     return generation.defaultPrompt();
 }
 struct Busy {

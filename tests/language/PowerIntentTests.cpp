@@ -35,9 +35,7 @@ struct Model : admin_test::Model {
         contract = schema; return infer(text);
     }
 };
-void aiFirstCommands(Json doc) {
-    using execution::ExecutionIntent;
-    using actions::GenericAction;
+Json powerDevices(Json doc) {
     auto bedroom = doc["rooms"][0];
     bedroom["id"] = "bedroom"; bedroom["name"] = "Спальня";
     bedroom["speech"] = {{"mentions",{"спальня","спальне","спальни"}},{"locations",{"в спальне"}}};
@@ -52,7 +50,97 @@ void aiFirstCommands(Json doc) {
     doc["devices"].push_back(lamp);
     doc["devices"].push_back(fan);
 
-    struct AiFirst : Model { bool aiFirst() const override { return true; } } model;
+    return doc;
+}
+
+void localPowerCommands(Json doc) {
+    using actions::GenericAction;
+    using execution::ExecutionIntent;
+    struct Local : Model { bool aiFirst() const override { return true; } } model;
+    admin::RuntimeGenerations runtime(model);
+    doc["devices"][0]["metadata"]["description"] = "private_device_description";
+    doc["connections"] = Json::array({{{"id","connection_test"},{"name","Private transport"},
+        {"type","http"},{"enabled",true},{"timeout_ms",1000},
+        {"http",{{"base_url","http://127.0.0.1:8765"},{"base_path",""}}}}});
+    doc["bindings"].push_back({{"target_id","kitchen_light"},{"action_id","action_on"},
+        {"connection_id","connection_test"},{"executor","http"},
+        {"http",{{"method","POST"},{"path","/relay/private"},{"body",{{"on",true}}},{"expected_status",200}}}});
+    runtime.apply(admin_test::catalog(doc));
+    auto warm = model.prompt;
+    for (const auto* name : {"Кухня","Спальня","Свет","Торшер","Вентилятор"})
+        check(warm.find(Json(name).dump()) != std::string::npos, std::string("missing catalog name: ") + name);
+    for (const auto* marker : {"private_device_description","kitchen_light","action_on","connection_test",
+                               "Private transport","127.0.0.1","/relay/private"})
+        check(warm.find(marker) == std::string::npos, std::string("leaked catalog field: ") + marker);
+    const auto run = [&](const std::string& text, const std::string& raw, ExecutionIntent intent = ExecutionIntent::None) {
+        const auto before = model.inferences;
+        model.raw = raw;
+        model.contract.clear();
+        const auto result = runtime.process(text,intent);
+        check(model.inferences == before+1 && model.input == text && model.contract == "{}" &&
+              model.prompt == warm && result.command.llmTimings.invoked && result.command.llmTimings.task == "power_plan",
+              text + " did not use the warmed local catalog exactly once");
+        return result;
+    };
+    const GenericAction on("action_on","kitchen_light",{}), off("action_off","kitchen_light",{});
+    const GenericAction lampOn("action_on","lamp",{}), lampOff("action_off","lamp",{});
+    const auto single = [&](const std::string& text, const std::string& raw, const GenericAction& action) {
+        const auto r = run(text,raw);
+        check(r.command.action == actions::CandidateResult(action) && r.groupActions.empty() &&
+              r.clarification.empty() && !r.execution, text + " wrong compact action");
+    };
+    const std::string simple = "Включи свет на кухне", both = "включи свет на кухне и выключи торшер";
+    single(simple,"A",on);
+    single("погаси свет везде кроме спальни","B",off);
+    single("Можешь включить торшер?","C",lampOn);
+    single("выключи торшер","D",lampOff);
+    single("А вруби-ка вентилятор","E",GenericAction("action_on","ventilator",{}));
+    single("А выруби-ка вентилятор","F",GenericAction("action_off","ventilator",{}));
+    const auto preview = run(both,"A,D");
+    check(preview.groupActions == std::vector<GenericAction>{on,lampOff} &&
+          preview.groupExecutions.empty() && runtime.history().empty(), "compact mixed group preview");
+
+    const auto refuse = [&](const std::string& text, const std::string& raw) {
+        const auto r = run(text,raw,ExecutionIntent::Playground);
+        check(std::holds_alternative<actions::Unsupported>(r.command.action) && !r.clarification.empty() &&
+              r.groupActions.empty() && !r.execution && r.groupExecutions.empty() && runtime.history().empty(),
+              text + " accepted invalid compact output " + raw);
+    };
+    for (const auto* raw : {"null","","0","1","[1]","[[1,1]]","[]","\"A\"","a","А","G","Z","A.",
+                            "A,B","A,A","A,","A extra","B","C"}) refuse(simple,raw);
+    refuse(simple,std::string("A\0",2));
+    for (const auto* raw : {"A","A,","A,D,","A,D,?","AD","A,,D","A,A,D","A,B,D","A,C","A,F"})
+        refuse(both,raw);
+    refuse("выключи свет","B");
+    refuse("выключи весь свет","B");
+    refuse("погаси свет везде кроме спальни","B,D");
+    refuse("можешь включить вечером свет на кухне?","A");
+    refuse("почини свет на кухне","A");
+    refuse("не включай вентилятор","E");
+    const auto group = run(both,"A,D",ExecutionIntent::Playground);
+    check(group.groupExecutions.size() == 2 && group.groupExecutions[0].success &&
+          group.groupExecutions[1].success && runtime.history().size() == 2, "compact group execution");
+
+    const auto oldId = runtime.current()->id;
+    doc["devices"][1]["name"] = "Ночник";
+    doc["devices"][1]["spoken_aliases"] = {"ночник"};
+    runtime.apply(admin_test::catalog(doc));
+    check(runtime.current()->id != oldId && model.prompt != warm &&
+          model.prompt.find(Json("Ночник").dump()) != std::string::npos &&
+          model.prompt.find(Json("Торшер").dump()) == std::string::npos, "stale catalog after Apply");
+    warm = model.prompt;
+    single("выключи ночник","D",lampOff);
+    check(std::holds_alternative<actions::Unsupported>(run("выключи торшер","D").command.action),
+          "renamed device still reachable by removed alias");
+}
+
+void aiFirstCommands(const Json& doc) {
+    using execution::ExecutionIntent;
+    using actions::GenericAction;
+    struct AiFirst : Model {
+        bool aiFirst() const override { return true; }
+        bool cloudCommands() const override { return true; }
+    } model;
     admin::RuntimeGenerations runtime(model);
     const auto catalog = admin_test::catalog(doc);
     runtime.apply(catalog);
@@ -68,10 +156,11 @@ void aiFirstCommands(Json doc) {
               r.command.llmTimings.task == "power_plan", text + " did not reach power_plan exactly once");
         const auto schema = Json::parse(model.contract);
         const auto& devices = schema.at("devices");
-        check(schema.at("task") == "power_plan" && devices.size() == doc["devices"].size(), "invalid power plan contract");
+        check(schema.size() == 2 && schema.at("task") == "power_plan" && devices.size() == doc["devices"].size(), "invalid power plan contract");
         for (std::size_t i = 0; i < devices.size(); ++i)
-            check(devices[i][0] == i+1 && devices[i][1] == doc["devices"][i]["name"] &&
-                  devices[i][2] == (i == 0 ? "Кухня" : "Спальня"), "power plan device order");
+            check(devices[i].size() == 4 && devices[i][0] == i+1 && devices[i][1] == doc["devices"][i]["name"] &&
+                  devices[i][2] == (i == 0 ? "Кухня" : "Спальня") && devices[i][3] == (i == 2 ? "" : "свет"),
+                  "power plan device order or unexpected private fields");
         return r;
     };
     const auto single = [&](const std::string& text, const std::string& raw, const GenericAction& action) {
@@ -79,9 +168,8 @@ void aiFirstCommands(Json doc) {
         check(r.command.action == actions::CandidateResult(action) && r.groupActions.empty() && r.clarification.empty() &&
               !r.execution && r.groupExecutions.empty(), text + " wrong preview " + r.command.reason);
     };
-    const auto startupPrompt = model.prompt;
     single(simple, "[[1,1]]", on);
-    check(model.prompt == startupPrompt && !startupPrompt.empty(), "first command required a new system prompt");
+    check(model.prompt.find(Json("Торшер").dump()) == std::string::npos, "catalog leaked into cloud system prompt");
     single("А выруби-ка вентилятор", "[[3,0]]", GenericAction("action_off","ventilator",{}));
     single("А вруби-ка вентилятор", "[[3,1]]", GenericAction("action_on","ventilator",{}));
     single("Выключи свет на кухне", "[[1,0]]", off);
@@ -106,7 +194,7 @@ void aiFirstCommands(Json doc) {
               r.groupActions.empty() && !r.execution && r.groupExecutions.empty() && runtime.history().empty(),
               text + " accepted or failed to clarify " + raw);
     };
-    for (const auto* raw : {"null", "[]", "[[1,0]]", "[[2,1]]", "[[4,1]]", "[[1,2]]", "[[1,1.0]]",
+    for (const auto* raw : {"null", "A", "A,D", "[]", "[[1,0]]", "[[2,1]]", "[[4,1]]", "[[1,2]]", "[[1,1.0]]",
                             "[[1.0,1]]", "[[1,01]]", "[[1,true]]", "[[1,1],[1,1]]", "[[1,1]] extra"})
         refuse(simple, raw);
     refuse("почини свет на кухне", "[[1,1]]");
@@ -313,7 +401,9 @@ int main(int argc, char** argv) {
         check(knownPolite.llmTimings.task == "power_intent" &&
             knownPolite.action == actions::CandidateResult(actions::GenericAction("action_off", "kitchen_light", {})),
             "known action with uncovered courtesy takes the semantic path");
-        aiFirstCommands(doc);
+        const auto devices = powerDevices(doc);
+        aiFirstCommands(devices);
+        localPowerCommands(devices);
         // Real RuntimeWorker command serialization and deterministic-only operational guard.
         admin::RuntimeWorker worker(model);
         check(Json::parse(worker.handle(Json{{"method","apply"},{"configuration",doc}}.dump()))["ok"], "worker apply");
