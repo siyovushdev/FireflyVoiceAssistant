@@ -4,6 +4,12 @@ This is a language/runtime change after M20's accepted G3 baseline. Earlier G3
 or package acceptance does not approve this new runtime. It needs a new ARM64
 candidate and an owner-controlled target/ESP32 check before installation.
 
+## Optional AI command mode
+
+With `ai_first` enabled in [AI settings](cloud-models.md), voice and text power requests use `power_plan` even for familiar phrases. The model receives the original input and rows of [number, device name, room name, lighting category]. It returns a JSON array such as `[[1,1],[3,0]]` to turn on device 1 and turn off device 3. Empty arrays and null decline the request. Numbers are local to this catalog. Unknown indices, duplicate targets, extra fields, an incomplete group or a missing exception reject the entire response. Each accepted pair maps to a configured Boolean assignment. A request over the catalog budget fails closed. No fallback runs after a model refusal.
+
+The following description covers the default mode with the switch off.
+
 ## Behavior
 
 AI Setup requests ordinary, polite and colloquial equivalents for each new

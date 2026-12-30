@@ -3,6 +3,7 @@
 #include "firefly/config/Connectivity.h"
 #include "firefly/llm/StructuredOutput.h"
 #include "Json.h"
+#include "PowerPlan.h"
 #include "AdminBuild.h"
 #include "DialogueOperations.h"
 #include "AdminSetupDocument.h"
@@ -142,7 +143,9 @@ Json commandJson(const std::string& input, const GenerationResult& result, bool 
         {"hash", result.generation->domain.snapshot()->contentHash()}};
     if (command.path == CommandPath::LlmFallback && result.guardError.empty()) {
         reply[cloud ? "raw_cloud" : "raw_rkllm"] = command.rawOutput;
-        reply["llm_context"] = result.generation->requestPrompt(input);
+        if (command.llmTimings.task == "power_plan") reply["llm_context"] = powerPlanPrompt();
+        else if (command.llmTimings.task == "relative_brightness") reply["llm_context"] = "relative_brightness";
+        else if (command.error.empty()) reply["llm_context"] = result.generation->requestPrompt(input);
     }
     if (!command.error.empty() && !command.domainRejected && command.path != CommandPath::GroundingRejected) {
         std::cerr << "Admin test runtime: " << command.error << '\n';
@@ -159,6 +162,14 @@ Json commandJson(const std::string& input, const GenerationResult& result, bool 
         {"compiler",language::LanguageIndex::CompilerVersion},{"fingerprint",result.generation->languageIndex->fingerprint()}};
     reply["ambiguous"] = command.grounding.ambiguous;
     reply["reason"] = command.reason;
+    if (!result.clarification.empty()) reply["clarification"] = result.clarification;
+    if (!result.groupActions.empty()) {
+        reply["actions"] = Json::array();
+        reply["executions"] = Json::array();
+        for (const auto& action : result.groupActions)
+            reply["actions"].push_back(Json::parse(llm::structuredResult(action)));
+        for (const auto& step : result.groupExecutions) reply["executions"].push_back(executionJson(step));
+    }
     reply["rejection_stage"] = command.path == CommandPath::GroundingRejected ? "grounding" : command.safetyRejected ? "safety" : command.domainRejected || command.decodeStatus == llm::DecodeStatus::OutsideDomain ? "domain" :
         command.invalidModelOutput ? "decoder" : command.decodeStatus == llm::DecodeStatus::Unsupported ? "model_unsupported" :
         !command.error.empty() ? "runtime" : "";
@@ -169,9 +180,11 @@ Json commandJson(const std::string& input, const GenerationResult& result, bool 
         reply["errors"] = failure(result.guardError, "/expected_action", "Guarded command rejected before execution; no hardware request sent.")["errors"];
         reply["rejection_stage"] = "command_guard";
     }
-    if (result.execution && !result.execution->success) reply["rejection_stage"] = "executor";
+    if ((result.execution && !result.execution->success) || (!result.groupExecutions.empty() &&
+        (result.groupExecutions.size() != result.groupActions.size() || !result.groupExecutions.back().success)))
+        reply["rejection_stage"] = "executor";
     reply["predicted_execution"] = nullptr;
-    if (!result.execution) if (const auto* action = std::get_if<actions::GenericAction>(&command.action)) {
+    if (!result.execution && result.groupActions.empty()) if (const auto* action = std::get_if<actions::GenericAction>(&command.action)) {
         reply["predicted_execution"] = executionJson(result.generation->executor->preview(*action));
         reply["predicted_execution"]["executed"] = false;
     }
@@ -545,6 +558,19 @@ voice::VoiceResult RuntimeWorker::processVoice(voice::SpeechRecognizer& recogniz
             const auto replyRejection=diagnostic.value("ambiguous",false)?"ambiguous":rejection;
             facts = dialogueFacts(generation, generations_.history(), generations_.modelReady());
             bool confirmed=false;
+            if (!result.clarification.empty() || !result.groupActions.empty()) {
+                const auto accepted = static_cast<std::size_t>(std::count_if(result.groupExecutions.begin(), result.groupExecutions.end(),
+                    [](const auto& step){return step.success && step.status == execution::ExecutionStatus::Accepted;}));
+                const bool complete = !result.groupActions.empty() && accepted == result.groupActions.size();
+                if (!result.clarification.empty()) response = result.clarification;
+                else if (complete) response = "Отправила команды всем выбранным устройствам.";
+                else response = "Удалось отправить " + std::to_string(accepted) + " из " +
+                    std::to_string(result.groupActions.size()) + " команд.";
+                responseKind = complete ? "accepted" : result.groupActions.empty() ? "unsupported" : "failed";
+                responseReason = complete ? "group_sent" : rejection;
+                dialogue_.rememberAttempt(facts, {}, responseReason, text, response);
+                return result.command;
+            }
             const auto* executed=std::get_if<actions::GenericAction>(&result.command.action);
             if(preferences.responses!="off" && result.execution && result.execution->success && executed) {
                 facts=voiceReadback(generation,std::move(facts),{result.execution->targetId},stopped,&*result.execution,executed,dispatched);

@@ -23,11 +23,14 @@ bool lightWord(std::string_view word) {
 }
 bool onWord(std::string_view word) {
     return word == "включи" || word == "включите" || word == "включить" ||
-           word == "включай" || word == "включайте";
+           word == "включай" || word == "включайте" || word == "зажги" || word == "зажечь" ||
+           word == "вруби" || word == "врубить";
 }
 bool offWord(std::string_view word) {
     return word == "выключи" || word == "выключите" || word == "выключить" ||
-           word == "выключай" || word == "выключайте";
+           word == "выключай" || word == "выключайте" || word == "погаси" || word == "погасить" ||
+           word == "потуши" || word == "потушить" || word == "отключи" || word == "отключить" ||
+           word == "выруби" || word == "вырубить";
 }
 bool percentWord(std::string_view word) {
     return word == "%" || word == "процент" || word == "процента" || word == "процентов";
@@ -175,6 +178,14 @@ bool requestCovered(std::string_view original, const runtime::ActionDescription&
     phrase("будьте добры");
     const auto operation = description.definition->operation;
     if (operation == config::Operation::SetBrightness) {
+        if (std::any_of(words.begin(), words.end(), [](const auto& w) {
+                return w == "включить" || w == "выключить" || w == "зажечь" || w == "погасить" ||
+                       w == "потушить" || w == "отключить" || w == "вырубить" || w == "врубить";
+            })) {
+            phrase("можешь");
+            phrase("можете");
+            phrase("можно");
+        }
         // Established built-in light syntax. Values are independently checked by
         // requestedLightState; these words do not authorize a model-chosen value.
         for (std::size_t i = 0; i < words.size(); ++i)

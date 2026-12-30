@@ -35,6 +35,118 @@ struct Model : admin_test::Model {
         contract = schema; return infer(text);
     }
 };
+void aiFirstCommands(Json doc) {
+    using execution::ExecutionIntent;
+    using actions::GenericAction;
+    auto bedroom = doc["rooms"][0];
+    bedroom["id"] = "bedroom"; bedroom["name"] = "Спальня";
+    bedroom["speech"] = {{"mentions",{"спальня","спальне","спальни"}},{"locations",{"в спальне"}}};
+    doc["rooms"].push_back(bedroom);
+    doc["devices"][0]["metadata"]["type"] = "light";
+    auto lamp = doc["devices"][0];
+    lamp["id"] = "lamp"; lamp["name"] = "Торшер"; lamp["spoken_aliases"] = {"торшер"};
+    lamp["room_id"] = "bedroom";
+    auto fan = lamp;
+    fan["id"] = "ventilator"; fan["name"] = "Вентилятор"; fan["spoken_aliases"] = {"вентилятор"};
+    fan["metadata"]["type"] = "equipment";
+    doc["devices"].push_back(lamp);
+    doc["devices"].push_back(fan);
+
+    struct AiFirst : Model { bool aiFirst() const override { return true; } } model;
+    admin::RuntimeGenerations runtime(model);
+    const auto catalog = admin_test::catalog(doc);
+    runtime.apply(catalog);
+    const GenericAction on("action_on","kitchen_light",{}), off("action_off","kitchen_light",{});
+    const GenericAction lampOn("action_on","lamp",{}), lampOff("action_off","lamp",{});
+    const std::string simple = "включи свет на кухне", both = "включи свет на кухне и выключи торшер";
+    const auto run = [&](const std::string& text, const std::string& raw, ExecutionIntent intent = ExecutionIntent::None) {
+        const auto before = model.inferences;
+        model.contract.clear();
+        model.raw = raw;
+        auto r = runtime.process(text, intent);
+        check(model.inferences == before+1 && model.input == text && r.command.llmTimings.invoked &&
+              r.command.llmTimings.task == "power_plan", text + " did not reach power_plan exactly once");
+        const auto schema = Json::parse(model.contract);
+        const auto& devices = schema.at("devices");
+        check(schema.at("task") == "power_plan" && devices.size() == doc["devices"].size(), "invalid power plan contract");
+        for (std::size_t i = 0; i < devices.size(); ++i)
+            check(devices[i][0] == i+1 && devices[i][1] == doc["devices"][i]["name"] &&
+                  devices[i][2] == (i == 0 ? "Кухня" : "Спальня"), "power plan device order");
+        return r;
+    };
+    const auto single = [&](const std::string& text, const std::string& raw, const GenericAction& action) {
+        const auto r = run(text, raw);
+        check(r.command.action == actions::CandidateResult(action) && r.groupActions.empty() && r.clarification.empty() &&
+              !r.execution && r.groupExecutions.empty(), text + " wrong preview " + r.command.reason);
+    };
+    single(simple, "[[1,1]]", on);
+    single("Выключи свет на кухне", "[[1,0]]", off);
+    single("Сделай так, чтобы на кухне было светло", "[[1,1]]", on);
+    single("А можешь погасить свет в спальне?", "[ [ 2, 0 ] ]", lampOff);
+    single("Да будет свет на кухне!", "[[1,1]]", on);
+    single("Можешь включить свет на кухне, пожалуйста?", "[[1,1]]", on);
+    single("погаси свет везде кроме спальни", "[[1,0]]", off);
+    single("выключи вентилятор", "[[3,0]]", GenericAction("action_off","ventilator",{}));
+    const auto preview = run(both, "[[1,1],[2,0]]");
+    check(preview.groupActions == std::vector<GenericAction>{on,lampOff} && !preview.execution &&
+          preview.groupExecutions.empty() && preview.clarification.empty(), "mixed group preview");
+    const auto rooms = run("погаси свет на кухне и в спальне", "[[1,0],[2,0]]");
+    check(rooms.groupActions == std::vector<GenericAction>{off,lampOff}, "coordinated rooms");
+    const auto lights = run("выключи весь свет", "[[1,0],[2,0]]");
+    check(lights.groupActions == std::vector<GenericAction>{off,lampOff} && runtime.history().empty(),
+          "light group included other devices or preview executed");
+
+    const auto refuse = [&](const std::string& text, const std::string& raw) {
+        const auto r = run(text, raw, ExecutionIntent::Playground);
+        check(std::holds_alternative<actions::Unsupported>(r.command.action) && !r.clarification.empty() &&
+              r.groupActions.empty() && !r.execution && r.groupExecutions.empty() && runtime.history().empty(),
+              text + " accepted or failed to clarify " + raw);
+    };
+    for (const auto* raw : {"null", "[]", "[[1,0]]", "[[2,1]]", "[[4,1]]", "[[1,2]]", "[[1,1.0]]",
+                            "[[1.0,1]]", "[[1,01]]", "[[1,true]]", "[[1,1],[1,1]]", "[[1,1]] extra"})
+        refuse(simple, raw);
+    refuse("почини свет на кухне", "[[1,1]]");
+    refuse("не включай свет на кухне", "[[1,1]]");
+    refuse("включи свет в подвале", "[[1,1]]");
+    refuse("выключи свет везде кроме кабинета", "[[1,0],[2,0]]");
+    refuse("можешь включить вечером свет на кухне?", "[[1,1]]");
+    refuse("сделай свет в спальне чуть ярче", "[[2,1]]");
+    refuse("выключи свет", "[[1,0]]");
+    refuse("выключи свет везде кроме кухни", "[[1,0]]");
+    refuse("включи свет на кухне и почини торшер", "[[1,1],[2,1]]");
+    refuse(both, "[[1,1]]");
+    refuse(both, "[[1,0],[2,1]]");
+    refuse(both, "[[1,1],[1,0]]");
+    refuse("выключи весь свет", "[[1,0],[2,0],[3,0]]");
+    refuse("погаси свет везде кроме спальни", "[[1,0],[2,0]]");
+
+    const auto group = run("выключи свет на кухне и включи торшер", "[[1,0],[2,1]]", ExecutionIntent::Playground);
+    check(group.groupActions == std::vector<GenericAction>{off,lampOn} && group.groupExecutions.size() == 2 &&
+          group.groupExecutions[0].success && group.groupExecutions[1].success && runtime.history().size() == 2,
+          "playground did not execute both actions exactly once");
+    const auto unbound = run(simple, "[[1,1]]", ExecutionIntent::Production);
+    check(unbound.execution && !unbound.execution->success && unbound.execution->error == "binding_missing",
+          "unbound production command reported success");
+    const auto noBindings = run(both, "[[1,1],[2,0]]", ExecutionIntent::Production);
+    for (const auto& step : noBindings.groupExecutions)
+        check(!step.success && step.error == "binding_missing", "unbound group reported a successful step");
+    check(!noBindings.execution || !noBindings.execution->success, "unbound group reported success");
+    const auto beforeGuard = model.inferences;
+    const admin::CommandGuard guard{catalog->contentHash(),on};
+    const auto manual = runtime.beginRequest()->process(simple, ExecutionIntent::None, "admin-device", &guard);
+    check(manual.guardError.empty() && manual.command.path == CommandPath::FastPath &&
+          manual.command.action == actions::CandidateResult(on) && beforeGuard == model.inferences,
+          "guarded device command used AI");
+
+    admin::RuntimeWorker worker(model);
+    check(Json::parse(worker.handle(Json{{"method","apply"},{"configuration",doc}}.dump())).at("ok"), "worker apply power plan");
+    model.raw = "[[1,1],[2,0]]";
+    const auto reply = Json::parse(worker.handle(Json{{"method","test"},{"text",both},{"execute",true}}.dump()));
+    const auto& steps = reply.at("executions");
+    check(reply.at("actions") == Json::array({admin_test::typed(on),admin_test::typed(lampOff)}) && steps.size() == 2 &&
+          steps.at(0).at("success") && steps.at(0).at("targetId") == "kitchen_light" &&
+          steps.at(1).at("success") && steps.at(1).at("targetId") == "lamp", "worker lost power plan steps");
+}
 }
 int main(int argc, char** argv) {
     try {
@@ -197,6 +309,7 @@ int main(int argc, char** argv) {
         check(knownPolite.llmTimings.task == "power_intent" &&
             knownPolite.action == actions::CandidateResult(actions::GenericAction("action_off", "kitchen_light", {})),
             "known action with uncovered courtesy takes the semantic path");
+        aiFirstCommands(doc);
         // Real RuntimeWorker command serialization and deterministic-only operational guard.
         admin::RuntimeWorker worker(model);
         check(Json::parse(worker.handle(Json{{"method","apply"},{"configuration",doc}}.dump()))["ok"], "worker apply");

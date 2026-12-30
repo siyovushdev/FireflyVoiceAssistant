@@ -13,13 +13,17 @@ ALSA / reSpeaker → Amina wake → command capture → Silero VAD → Russian Z
 
 By default, the assistant beeps before listening for a command. [Inline commands](voice-input-modes.md) allow speech to continue after the wake word. Optional STT confirmation checks the wake candidate in either mode. A change of active configuration discards stale captures. [Operational questions and F2 speech](operational-voice-dialogue.md) have separate controls. Questions bypass command execution. The command model can classify a question, while runtime facts, history and device observations supply the answer.
 
-Each command uses one `RuntimeGeneration` with an immutable validated Catalog, DomainView, LanguageIndex (`language_atoms_v2_location_grammar`) and executors. Invalid or ambiguous index matches stop immediately. On a miss, `CommandEngine` tries deterministic parsing before model fallback. SafetyGate checks the candidate against the original text and can only preserve or reject it.
+Each command uses one `RuntimeGeneration` with an immutable validated Catalog, DomainView, LanguageIndex (`language_atoms_v2_location_grammar`) and executors. In the default mode invalid or ambiguous index matches stop immediately. On a miss, `CommandEngine` tries deterministic parsing before model fallback. SafetyGate checks the candidate against the original text and can only preserve or reject it.
+
+The optional [AI command mode](cloud-models.md) skips fast-path execution for voice and text. A device with a unique, permitted pair of Boolean power assignments can participate in a model-selected plan. The same compact catalog and strict decoder serve local and cloud models. SafetyGate checks the complete proposed set against the original request, including room exclusions and polarity. Other operations retain their scoped argument contracts. A relative brightness step also requires fresh confirmed state. Manual device buttons remain deterministic.
 
 Local Runtime uses a 1024-token context. Configuration selects the compact argument contract (`[integer]`, `[]`, `null`). [Power intent](qwen-power-intent-mvp.md) limits the model to `[0]`, `[1]` or `null` for one grounded device with a unique ON/OFF pair. Structured mode uses strict JSON. Legacy `D`, `L|…` and `U` remain at compatibility/debug interfaces. Regression tests use `src/legacy` and `tests/reference`.
 
 ## Execution and state
 
 `/api/test-command` previews by default. Setting `execute=true` runs the simulated Playground unless `production=true` is also present, which permits hardware execution. `/api/devices/command` requires the active hash and an exact deterministic match for the expected action, excludes the entrance door and disallows model fallback.
+
+A group requires successful previews and, in Production, unambiguous bindings for every step before dispatch. Sends run sequentially and stop on failure. Accepted steps remain in the history. The group response includes ordered `actions` and `executions` arrays.
 
 Executors receive typed actions and validated mappings. In production, a Binding maps `(target_id, action_id)` to a validated transport. A Connection supplies a reusable endpoint. Missing bindings fail without simulation. An independent ObservationBinding maps reads or subscriptions to state properties.
 

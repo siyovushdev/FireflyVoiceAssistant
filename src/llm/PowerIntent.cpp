@@ -110,7 +110,8 @@ std::optional<bool> requestedPower(std::vector<std::string> intent) {
     if (phrase == "да будет" || phrase == "пусть горит" || phrase == "пускай горит" ||
         phrase == "пусть включится" || phrase == "пускай включится" || phrase == "пусть загорится" ||
         phrase == "сделай светло" || phrase == "сделай чтобы стало светло" ||
-        phrase == "сделай так чтобы стало светло") return true;
+        phrase == "сделай так чтобы стало светло" || phrase == "сделай чтобы было светло" ||
+        phrase == "сделай так чтобы было светло") return true;
     if (phrase == "пусть погаснет" || phrase == "пускай погаснет" || phrase == "пусть выключится" ||
         phrase == "пускай выключится" || phrase == "сделай темно") return false;
     for (const std::string_view prefix : {"да ", "можешь ", "можете ", "можно ", "будь добр ", "будь добра ", "будьте добры "})

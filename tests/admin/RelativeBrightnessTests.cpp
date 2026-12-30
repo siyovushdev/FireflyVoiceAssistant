@@ -62,6 +62,10 @@ int main(int argc, char** argv) {
             check(!result.execution && result.command.languageRoute == "RELATIVE_BRIGHTNESS" &&
                 admin_test::typed(result.command.action) == expected, text + " " + result.command.reason);
         };
+        const auto off = actions::GenericAction("action_set_brightness",id,{{"brightness", actions::Scalar(std::int64_t{0})}});
+        check(SafetyGate::apply("можешь погасить свет на кухне?",off,runtime.current()->domain) == actions::CandidateResult(off), "polite OFF");
+        for (const auto* phrase : {"можешь зажечь свет на кухне?", "можешь погасить свет вечером на кухне?"})
+            check(std::holds_alternative<actions::Unsupported>(SafetyGate::apply(phrase,off,runtime.current()->domain)), phrase);
         reject(brighter);
         runtime.observe(level(0));
         reject(brighter);

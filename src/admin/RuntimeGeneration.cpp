@@ -8,6 +8,7 @@
 #include "firefly/admin/AdminDraft.h"
 #include "Json.h"
 #include "RelativeBrightness.h"
+#include "PowerPlan.h"
 #include "../Text.h"
 #include <algorithm>
 #include <iostream>
@@ -557,7 +558,7 @@ GenerationResult RuntimeGenerations::Request::process(std::string_view input, ex
     if (relative) {
         result.command = std::move(*relative);
         if (result.command.languageRoute == "BRIGHTNESS_REQUIRED") result.clarification = result.command.reason;
-    } else {
+    } else if (!aiFirst || !powerPlan(owner_.model_, input, result)) {
         result.command = engine.process(input, aiFirst);
         result.command.llmTimings = bound.timings;
     }
@@ -579,15 +580,36 @@ GenerationResult RuntimeGenerations::Request::process(std::string_view input, ex
         if (!result.guardError.empty()) return result;
     }
     if (execution != execution::ExecutionIntent::None && !owner_.stopping_) {
-        if (const auto* action = std::get_if<actions::GenericAction>(&result.command.action)) {
-            // Intent is chosen by the typed call site (voice → Production,
-            // /api/test-command → Playground). Source is diagnostic only.
-            result.execution = generation->executor->execute(*action, execution);
+        // The call site selects Production for voice or Playground for tests.
+        const auto dispatch = [&](const actions::GenericAction& action) {
+            const auto outcome = generation->executor->execute(action, execution);
             std::lock_guard<std::mutex> historyLock(owner_.historyMutex_);
             owner_.history_.push_back({owner_.nextEvent_++, generation->id,
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
-                std::move(source), *result.execution});
+                source, outcome});
             if (owner_.history_.size() > 100) owner_.history_.pop_front();
+            return outcome;
+        };
+        if (!result.groupActions.empty()) {
+            // Validate every binding before the first send. Transport failures
+            // can still occur mid-group. Never retry or undo an accepted step.
+            const execution::BindingResolver resolver(generation->domain.snapshot());
+            for (const auto& action : result.groupActions) {
+                if (!generation->executor->preview(action).success ||
+                    (execution == execution::ExecutionIntent::Production &&
+                     resolver.resolve(action.targetId(),action.actionId()).status != execution::BindingResolver::Status::Found)) {
+                    result.guardError = "group_unavailable";
+                    result.clarification = "Не все устройства настроены для управления. Команды не отправила.";
+                    return result;
+                }
+            }
+            for (const auto& action : result.groupActions) {
+                if (owner_.stopping_ || owner_.setupMode() == SetupMode::Degraded) break;
+                result.groupExecutions.push_back(dispatch(action));
+                if (!result.groupExecutions.back().success) break;
+            }
+        } else if (const auto* action = std::get_if<actions::GenericAction>(&result.command.action)) {
+            result.execution = dispatch(*action);
         }
     }
     return result;

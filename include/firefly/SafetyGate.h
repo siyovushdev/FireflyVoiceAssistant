@@ -8,6 +8,8 @@ public:
     // Configuration supplies evidence data, never the deterministic safety rule.
     static actions::CandidateResult apply(std::string_view original, const actions::CandidateResult& candidate,
                                           const runtime::DomainView& domain);
+    static bool acceptsPowerPlan(std::string_view original, const std::vector<actions::GenericAction>& actions,
+                                 const runtime::DomainView& domain);
     // A relative command must agree with both the original request and a confirmed level.
     static inline actions::CandidateResult applyRelativeBrightness(std::string_view original,
         const actions::CandidateResult& candidate, const runtime::DomainView& domain, std::int64_t confirmed);
