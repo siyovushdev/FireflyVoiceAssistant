@@ -69,7 +69,7 @@ ADMIN_MODEL_BYTES = 4848176220
 LEGACY_AMINA_SHA256 = "bc42cb869d2aace69c5bdf9333c502b96dedfa85df97676be85f5c289dc057d1"
 AMINA_SHA256 = "5e05b3f21c29ec448f93b2fba0e01114ebfac9291769473e098403f793a67082"
 AMINA_BYTES = 61080
-AMINA_VERSION = "v3-inline-20261230"
+AMINA_VERSION = "v3-retry-20261230"
 AMINA_SOURCE = "assets/wake/amina-v3-inline-20261230.tflite"
 WAKE_MODEL = "share/firefly/wake/amina-v3.tflite"
 # Coupled, exact identities: old releases remain verifiable, new staging uses
@@ -85,10 +85,15 @@ AMINA_RELEASES = {
         "worker": ("e9db1780ce3f560b04b4c1b94db6b4e018680d3582d8266ceed76cd14a45ffff", 5732),
         "manifest": ("1873f5e3afd51678f5f81f28aeae67494daed0abd5fda98b0306daf78271bde1", 517),
     },
-    AMINA_VERSION: {
-        "model": (AMINA_SHA256, AMINA_BYTES),
+    "v3-inline-20261230": {
+        "model": ("5e05b3f21c29ec448f93b2fba0e01114ebfac9291769473e098403f793a67082", 61080),
         "worker": ("5c483a850ed9889de72c402243ee8d6b5915ad3424a3657af60871ef0a539e28", 5732),
         "manifest": ("959f840851d173f174a7d475be186300557b6dee0540f92cc1870bab3ac3d34a", 520),
+    },
+    AMINA_VERSION: {
+        "model": (AMINA_SHA256, AMINA_BYTES),
+        "worker": ("7732f320190e023bf9f5c5f09382dbe9ee118fb9643db73844ad7d893af31ae6", 8077),
+        "manifest": ("0e55fad8d21b96ece1c804d4b19e1bbe4c1e57b07f5011bde027605cc81235fd", 536),
     },
 }
 PINNED_PYTHON_PACKAGES = {
@@ -646,20 +651,21 @@ def artifact_path(release: Path, relative: str) -> Path:
 
 
 def verify_wake_assets(release: Path, document: Optional[dict] = None) -> str:
-    """Validate model, worker and metadata as one exact supported release pair."""
-    model = artifact_path(release, WAKE_MODEL)
-    identity = (sha256_file(model), model.stat().st_size)
-    version = next((name for name, value in AMINA_RELEASES.items()
-                    if value["model"] == identity), None)
-    if version is None:
-        raise ReleaseError("Amina model bytes do not match a pinned release artifact")
-    for key, relative in (("worker", "share/firefly/wake/amina_worker.py"),
+    """Multiple releases can share model bytes. Match all three artifacts together."""
+    identity = {}
+    for key, relative in (("model", WAKE_MODEL), ("worker", "share/firefly/wake/amina_worker.py"),
                           ("manifest", "share/firefly/wake/manifest.json")):
-        _expect(artifact_path(release, relative), *AMINA_RELEASES[version][key])
+        path = artifact_path(release, relative)
+        require_regular_file(path, f"Amina {key}")
+        identity[key] = (sha256_file(path), path.stat().st_size)
+    matches = [name for name, pins in AMINA_RELEASES.items() if pins == identity]
+    if len(matches) != 1:
+        raise ReleaseError("Amina model, worker and manifest must match one pinned release")
+    version = matches[0]
     if document is not None:
         deps = document.get("dependencies", {})
-        if deps.get("amina_wake") != version or deps.get("amina_sha256") != identity[0]:
-            raise ReleaseError("manifest Amina identity differs from the verified release pair")
+        if deps.get("amina_wake") != version or deps.get("amina_sha256") != identity["model"][0]:
+            raise ReleaseError("manifest Amina identity differs from the verified release")
     return version
 
 

@@ -15,6 +15,26 @@ reset before rearming. Each uses the existing model, MicroFrontend, 0.99
 cutoff and seven-score mean. Disabling confirmation leaves only the original
 worker. Resampled audio never reaches STT, VAD or command processing.
 
+### A second look at a weak detector signal
+
+Only the original stream gets `--retry`, and only when STT confirmation
+is enabled. Ordinary detections return immediately. The worker keeps 65
+frames of 512 samples (2.08 s). A seven-score mean that reaches 0.95 and
+then falls below it can start a retry. That signal alone cannot wake the
+assistant. The last second must contain at least 60 ms of quiet between
+active blocks, using the 10 ms blocks and 4% level described below.
+Leading and trailing silence do not count. A retry skips the next 32 frames
+for retry purposes only. Both normal detectors remain active.
+
+The worker reuses the verified model bytes in fresh inference state at
+0.80× and 1.05× speed. Each replay must produce a window with all seven
+scores at or above 0.99 during its final 420 ms. The first failed check
+ends the retry. A match proposes a candidate to the same STT verifier.
+Reset clears the audio history and all scores. See the
+[detector replay results](amina-inline-release.md#detector-retry).
+
+### STT admission
+
 On a KWS candidate, the existing single capture owner retains up to three
 seconds of its ASR-channel PCM, then collects 256 ms of real audio to finish
 the word. No VAD, gain, normalization or synthetic silence is applied. The
@@ -70,7 +90,7 @@ See the [current model and Firefly replay results](amina-inline-release.md) for 
 ## Firefly comparison
 
 On 2026-12-30 we compared the verifier at `011bb94` with the pause-based
-retry on the RK3588S. Both used the same Amina model, both KWS streams,
+STT retry at `c47f67a`, before the detector retry. Both used the same Amina model, both KWS streams,
 the same CPU speech recognizer and identical input samples and frame offsets.
 We reused verified baseline traces for the original 870 replays and ran both
 versions on the two additional sets. Each file started a new session. The

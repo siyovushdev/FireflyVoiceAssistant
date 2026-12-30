@@ -23,8 +23,49 @@ update weights. The original cases and archived checks influenced model
 selection. Several voices occur in both training and the original cases.
 
 The model still uses 16 kHz audio, the existing frontend and a mean of at
-least 0.99 over seven scores. The two input paths, the STT model, the name
-rules and the command processor are unchanged. See [wake confirmation](wake-stt-confirmation.md).
+least 0.99 over seven scores. The [current wake policy](wake-stt-confirmation.md)
+also covers the later changes to KWS and STT confirmation.
+
+## Detector retry
+
+`v3-retry-20261230` keeps the trained model and both input streams. Only
+the original stream can recheck a weak signal, and only with STT confirmation
+enabled. Two replays at different speeds must each meet the full cutoff on
+all seven scores. The subsequent STT check uses the original recording.
+
+The following RK3588S replays compare this version with `c47f67a`. Historical
+results were paired by input digest and start offset. Both versions ran on
+the two new sets. Each count refers to a clip, including the negative clips
+where a KWS candidate was rejected by STT.
+
+| Test set | KWS on calls, before → after | Confirmed, before → after | KWS on negatives, both | False wakes, both |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 190 → 193 of 200 | 185 → 188 of 200 | 28/400 | 1/400 |
+| Second | 90 → 90 of 100 | 81 → 81 of 100 | 18/150 | 0/150 |
+| Stress A | 77 → 77 of 85 | 75 → 75 of 85 | 74/250 | 16/250 |
+| Stress B | 46 → 47 of 50 | 45 → 46 of 50 | 52/120 | 21/120 |
+| New development set | 83 → 83 of 90 | 81 → 81 of 90 | 60/170 | 18/170 |
+| Independent final check | 57 → 57 of 60 | 53 → 53 of 60 | 55/140 | 20/140 |
+
+The 1,850 replays also include the same 20 kitchen checks and 15 «Афина»
+calls. The kitchen checks still passed 20/20 and none of the 15 aliases
+triggered KWS. The original negative set retains its five ambiguous aliases.
+The new development set exposed an extra false wake on «А мина в этой игре
+одна?» during tuning. Requiring a pause before a retry removed it. The final
+check uses different phrases and audio. It showed no gain or loss. These
+tests cannot establish a false wake rate in a home.
+
+On the PC the continuous six-hour synthetic background replay yielded the
+same 19 combined candidate windows. The Firefly verifier rejected all 19.
+On Firefly a separate KWS-only comparison covered 1,449 difficult negatives
+and 480 time shifts of 30 negative clips. Both versions signalled on the
+same 191 inputs at the same sample positions. These are detector signals
+before STT. In a separate CPU timing probe on cores 4–7 the ten frames that
+ran both retries took a median of 19 ms each, including normal processing
+of that frame. This excludes the time spent collecting audio and processing
+commands.
+
+The detector checks did not open a microphone or send device commands.
 
 ## Firefly replay at the time of the model update
 
@@ -80,6 +121,6 @@ The selected source is `assets/wake/amina-v3-inline-20261230.tflite` (61,080
 bytes). CMake installs it as `share/firefly/wake/amina-v3.tflite`. The
 [manifest](../assets/wake/manifest.json) and
 [package verifier](../packaging/firefly_release.py) pin the model, worker
-and metadata. The two earlier triples remain verifiable. A forward update
-from either of them must replace the entire triple. Leave the immutable wake
-reference unset when staging the new version for the first time.
+and metadata. The three earlier revisions remain verifiable. The inline
+and retry revisions share model bytes and have distinct worker and manifest
+hashes. Keep the worker and manifest from the same revision together.

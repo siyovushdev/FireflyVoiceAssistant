@@ -2,7 +2,7 @@
 import copy
 import hashlib
 import importlib.util
-from itertools import permutations
+from itertools import combinations, permutations
 import json
 import os
 from pathlib import Path
@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
@@ -28,11 +29,13 @@ def fixture(root, version):
     metadata = json.loads(manifest.read_bytes())
     shutil.copyfile(manifest, wake / 'manifest.json')
     shutil.copyfile(SOURCE / 'assets/wake' / metadata.get('source_file', metadata['file']), wake / 'amina-v3.tflite')
-    worker = (SOURCE / 'runtime/wake/amina_worker.py').read_text()
-    if not current:
-        # Both older workers differ only by their pinned model SHA.
-        worker = worker.replace(release.AMINA_SHA256, metadata['sha256'])
-    (wake / 'amina_worker.py').write_text(worker)
+    if current:
+        shutil.copyfile(SOURCE / 'runtime/wake/amina_worker.py', wake / 'amina_worker.py')
+    else:
+        # The three historical workers differ only by the model SHA in the frozen inline worker.
+        worker = (SOURCE / 'tests/fixtures/wake-v3-inline-20261230-worker.py').read_bytes()
+        inline_sha = release.AMINA_RELEASES['v3-inline-20261230']['model'][0]
+        (wake / 'amina_worker.py').write_bytes(worker.replace(inline_sha.encode(), metadata['sha256'].encode()))
     for name, content in [('lib/frozen.so', b'unchanged'), ('share/firefly/config/empty-home.json', b'{}'),
                           ('share/firefly/systemd/firefly-voice-assistant.service', b'frozen unit\n')]:
         path = root / name
@@ -56,15 +59,32 @@ class WakeReleaseTests(unittest.TestCase):
         self.before = fixture(self.old, 'v3')
         self.amila = self.root / 'amila'
         self.middle = fixture(self.amila, 'v3-amila-20261029')
+        self.inline = self.root / 'releases/inline'
+        self.previous = fixture(self.inline, 'v3-inline-20261230')
         self.after = fixture(self.new, release.AMINA_VERSION)
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_exact_legacy_and_current_pairs_remain_verifiable(self):
+    def test_exact_legacy_and_current_releases_remain_verifiable(self):
         self.assertEqual(release.verify_wake_assets(self.old, self.before), 'v3')
         self.assertEqual(release.verify_wake_assets(self.amila, self.middle), 'v3-amila-20261029')
-        self.assertEqual(release.verify_wake_assets(self.new, self.after), release.AMINA_VERSION)
+        self.assertEqual(release.verify_wake_assets(self.inline, self.previous), 'v3-inline-20261230')
+        self.assertEqual(release.verify_wake_assets(self.new, self.after), 'v3-retry-20261230')
+
+    def test_shared_model_bytes_do_not_make_revisions_interchangeable(self):
+        target = self.inline / release.WAKE_MODEL
+        model = self.new / release.WAKE_MODEL
+        self.assertEqual(target.read_bytes(), model.read_bytes())
+        with self.assertRaises(release.ReleaseError):
+            release.verify_wake_assets(self.inline, self.after)
+        with self.assertRaises(release.ReleaseError):
+            release.verify_wake_assets(self.new, self.previous)
+        model.unlink()
+        model.symlink_to(target)
+        with patch.object(release, 'PRODUCTION_PREFIX', str(self.root)), patch.object(release, 'require_root_owned'):
+            self.assertEqual(release.verify_wake_assets(self.new, self.after), release.AMINA_VERSION)
+            runner.preservation_contract(self.previous, self.after, self.inline, self.new)
 
     def test_promoted_bytes_are_the_source_selected_in_manifest(self):
         m = json.loads((SOURCE / 'assets/wake/manifest.json').read_text())
@@ -77,8 +97,10 @@ class WakeReleaseTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256((SOURCE / 'assets/wake/amina-v3.tflite').read_bytes()).hexdigest(), release.LEGACY_AMINA_SHA256)
 
     def test_mixed_model_worker_or_metadata_is_rejected(self):
-        for src, dst in permutations((self.old, self.amila, self.new), 2):
+        for src, dst in permutations((self.old, self.amila, self.inline, self.new), 2):
             for name in ['amina-v3.tflite', 'amina_worker.py', 'manifest.json']:
+                if name == 'amina-v3.tflite' and {src, dst} == {self.inline, self.new}:
+                    continue  # These two releases share exactly this file.
                 with self.subTest(src=src.name, dst=dst.name, name=name):
                     relative = Path('share/firefly/wake') / name
                     path = dst / relative
@@ -104,9 +126,9 @@ class WakeReleaseTests(unittest.TestCase):
             release.verify_wake_assets(self.new, self.after)
 
     def test_only_forward_promotions_are_admitted(self):
-        for before, after, src, dst in [(self.before, self.middle, self.old, self.amila),
-                                        (self.before, self.after, self.old, self.new),
-                                        (self.middle, self.after, self.amila, self.new)]:
+        revisions = [(self.old, self.before), (self.amila, self.middle),
+                     (self.inline, self.previous), (self.new, self.after)]
+        for (src, before), (dst, after) in combinations(revisions, 2):
             with self.subTest(src=src.name, dst=dst.name):
                 runner.preservation_contract(before, after, src, dst)
                 with self.assertRaises(RuntimeError):
@@ -134,6 +156,8 @@ class WakeReleaseTests(unittest.TestCase):
                 elif fault == 'old-identity': bad['dependencies']['amina_sha256'] = release.LEGACY_AMINA_SHA256
                 with self.assertRaises(RuntimeError):
                     runner.preservation_contract(self.middle, bad, self.amila, self.new)
+                with self.assertRaises(RuntimeError):
+                    runner.preservation_contract(self.previous, bad, self.inline, self.new)
                 target.write_bytes(original)
                 target.chmod(0o644)
 

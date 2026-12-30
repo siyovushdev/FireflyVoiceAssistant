@@ -54,12 +54,12 @@ struct AminaWakeDetector::Impl {
     Frame frame{};
     int filled = 0, phase = 1000;
     double previous = 0;
-    void start(const WakeConfig& config, const std::string& python, const std::string& worker);
+    void start(const WakeConfig& config, const std::string& python, const std::string& worker, bool retry);
     void reset();
     bool infer(const Frame& input);
     bool slower(const Frame& input);
 };
-void AminaWakeDetector::Impl::start(const WakeConfig& config, const std::string& python, const std::string& worker) {
+void AminaWakeDetector::Impl::start(const WakeConfig& config, const std::string& python, const std::string& worker, bool retry) {
     int sockets[2];
     if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0)
         throw std::runtime_error("Cannot create wake IPC");
@@ -72,10 +72,11 @@ void AminaWakeDetector::Impl::start(const WakeConfig& config, const std::string&
     // Ubuntu 22.04/glibc: never inherit RKLLM, HTTP, or other product descriptors.
     if (!rc) rc = posix_spawn_file_actions_addclosefrom_np(&actions, 3);
     const std::string cutoff = std::to_string(config.cutoff), window = std::to_string(config.window);
-    std::array<char*, 9> argv{const_cast<char*>(python.c_str()), const_cast<char*>(worker.c_str()),
+    std::array<char*, 10> argv{const_cast<char*>(python.c_str()), const_cast<char*>(worker.c_str()),
         const_cast<char*>("--model"), const_cast<char*>(config.modelPath.c_str()),
         const_cast<char*>("--cutoff"), const_cast<char*>(cutoff.c_str()),
-        const_cast<char*>("--window"), const_cast<char*>(window.c_str()), nullptr};
+        const_cast<char*>("--window"), const_cast<char*>(window.c_str()),
+        retry ? const_cast<char*>("--retry") : nullptr, nullptr};
     if (!rc) rc = ::posix_spawnp(&child, python.c_str(), &actions, nullptr, argv.data(), environ);
     posix_spawn_file_actions_destroy(&actions);
     ::close(sockets[1]);
@@ -86,10 +87,10 @@ AminaWakeDetector::AminaWakeDetector(const WakeConfig& config, const std::string
                                      const std::string& worker, bool sttConfirmation)
     : primary_(std::make_unique<Impl>()) {
     config.validate();
-    primary_->start(config, python, worker);
+    primary_->start(config, python, worker, sttConfirmation);
     if (sttConfirmation) {
         slower_ = std::make_unique<Impl>();
-        slower_->start(config, python, worker);
+        slower_->start(config, python, worker, false);
     }
 }
 AminaWakeDetector::~AminaWakeDetector() = default;

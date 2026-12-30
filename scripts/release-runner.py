@@ -152,7 +152,10 @@ def preservation_contract(old, new, old_release, new_release):
         if (previous_version, version) not in (
                 ('v3', 'v3-amila-20261029'),
                 ('v3', 'v3-inline-20261230'),
-                ('v3-amila-20261029', 'v3-inline-20261230')):
+                ('v3-amila-20261029', 'v3-inline-20261230'),
+                ('v3', 'v3-retry-20261230'),
+                ('v3-amila-20261029', 'v3-retry-20261230'),
+                ('v3-inline-20261230', 'v3-retry-20261230')):
             raise RuntimeError('Frozen contract changed: unapproved wake transition')
         from packaging.firefly_release import AMINA_RELEASES, WAKE_MODEL
         old_pins, new_pins = AMINA_RELEASES[previous_version], AMINA_RELEASES[version]

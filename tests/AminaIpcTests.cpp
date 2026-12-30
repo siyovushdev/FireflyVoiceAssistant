@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
             require(::waitpid(-1, nullptr, WNOHANG) == -1 && errno == ECHILD, "Leaked worker/zombie");
         }
         for (bool confirmation : {false, true}) {
-            WakeConfig config; config.modelPath = "interpolation";
+            WakeConfig config; config.modelPath = confirmation ? "interpolation-confirmed" : "interpolation";
             {
                 AminaWakeDetector wake(config, argv[1], argv[2], confirmation);
                 std::array<float, 512> pulse{};

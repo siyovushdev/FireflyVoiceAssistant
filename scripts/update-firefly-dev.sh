@@ -83,6 +83,23 @@ for path in ('status', 'setup/status'):
         sys.exit('Finish AI Setup before restarting.')
 PY
 changed=false
+# The confirmed detector passes --retry to its local Python worker. Refresh
+# that worker before replacing the executable, without changing model weights.
+wake="$bin/share/firefly/wake"
+if [[ -d "$wake" ]]; then
+    [[ $(realpath "$wake") == "$wake" ]] || { echo "Expected a local development wake directory." >&2; exit 1; }
+    cmp -s build/share/firefly/wake/amina-v3.tflite "$wake/amina-v3.tflite" || {
+        echo "Update the development wake model separately before restarting." >&2
+        exit 1
+    }
+    for name in amina_worker.py manifest.json; do
+        if ! cmp -s "build/share/firefly/wake/$name" "$wake/$name"; then
+            sudo -n install -m644 "build/share/firefly/wake/$name" "$wake/.$name.new"
+            sudo -n mv -T "$wake/.$name.new" "$wake/$name"
+            changed=true
+        fi
+    done
+fi
 for name in firefly-mqtt-probe-worker firefly-mqtt-publish-worker firefly-demo; do
     if ! cmp -s "stage/bin/$name" "$bin/$name"; then
         sudo -n install -m755 "stage/bin/$name" "$bin/.$name.new"
@@ -90,7 +107,7 @@ for name in firefly-mqtt-probe-worker firefly-mqtt-publish-worker firefly-demo; 
         changed=true
     fi
 done
-if [[ $changed == false ]]; then echo "No binary changes. Skipping restart."; exit 0; fi
+if [[ $changed == false ]]; then echo "No changes. Skipping restart."; exit 0; fi
 sudo -n systemctl restart "$unit"
 python3 - "$head" <<'PY'
 import json, sys, time, urllib.request

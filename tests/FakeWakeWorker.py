@@ -20,6 +20,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--model')
 parser.add_argument('--cutoff')
 parser.add_argument('--window')
+parser.add_argument('--retry', action='store_true')
 args = parser.parse_args()
 if args.model == 'startup-failure':
     sys.exit(1)
@@ -42,7 +43,7 @@ while True:
         if args.model == 'disconnect':
             sys.exit(1)
         reply = b'X' if args.model == 'malformed' else b'W'
-        if args.model == 'interpolation':
+        if args.model in ('interpolation', 'interpolation-confirmed'):
             pcm = struct.unpack('<512h', data)
             if frame == 0 and pcm[0] == 0:
                 # A one-sample pulse peaks only in the original stream.
@@ -51,6 +52,8 @@ while True:
                 continue
             if frame == 0:
                 sample = original if pcm[1] == original(1) else interpolated
+                if args.retry != (sample is original and args.model == 'interpolation-confirmed'):
+                    sys.exit('Retry must run only on original PCM with confirmation enabled')
             if any(value != sample(frame * 512 + i) for i, value in enumerate(pcm)):
                 sys.exit(f'Incorrect {sample.__name__} PCM in frame {frame}')
             frame += 1

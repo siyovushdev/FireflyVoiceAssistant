@@ -1,5 +1,5 @@
 {
-  "name": "Amina v3 — Inline revision",
+  "name": "Amina v3 — Inline model with acoustic retry",
   "file": "amina-v3.tflite",
   "sha256": "5e05b3f21c29ec448f93b2fba0e01114ebfac9291769473e098403f793a67082",
   "cutoff": 0.99,
@@ -11,7 +11,7 @@
   "input": "int8 [1,3,40]",
   "output": "uint8 [1,1]; use model scale and zero_point",
   "state_tensors": 14,
-  "revision": "v3-inline-20261230",
+  "revision": "v3-retry-20261230",
   "source_file": "amina-v3-inline-20261230.tflite",
   "bytes": 61080
 }
