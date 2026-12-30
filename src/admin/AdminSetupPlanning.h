@@ -8,7 +8,7 @@ namespace firefly::admin {
 inline bool stagedSetupDocument(std::string_view input) {
     const auto text=detail::lowercase(input);
     return input.size()>1800 && (text.find("добав")!=std::string::npos||text.find("созда")!=std::string::npos) &&
-        (setup_document::named(text,"MQTT")||setup_document::named(text,"HTTP")||setup_document::named(text,"Modbus"));
+        requestsSetupTransport(input);
 }
 using SetupDocumentCall=std::function<Json(const std::string&,std::string_view,int,
     const std::function<std::string(std::string_view)>&,int)>;

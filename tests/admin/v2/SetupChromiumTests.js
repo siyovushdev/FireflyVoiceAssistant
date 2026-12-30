@@ -127,6 +127,11 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     const longPrompt = 'Длинное описание: Создай зону Кабинет и лампу в кабинете, которую можно включать и выключать.\n' + 'Лампа имеет только питание, без яркости и других возможностей.\n'.repeat(70) + 'HTTP и MQTT пока не настраивай. Если требуется авторизация, не придумывай логин и пароль. Оставь этот вопрос для меня.';
     assert.ok(Buffer.byteLength(longPrompt) > 1800);
     await ask(longPrompt); await proposal();
+    const logical = (await api('/api/setup/status')).configuration;
+    assert.deepEqual(logical.devices.map(device => device.name), ['Лампа']);
+    assert.equal(logical.devices[0].action_ids.length, 2);
+    for (const field of ['connections', 'bindings', 'observations'])
+        assert.equal((logical[field] ?? []).length, 0, 'deferred protocols create no ' + field);
     const longRequest = requests.filter(r => r.url.endsWith('/api/setup/message')).at(-1);
     assert.equal(JSON.parse(longRequest.body).text, longPrompt, 'multi-paragraph request reaches real HTTP route unchanged');
     assert.equal((await api('/api/config')).hash, before.hash);

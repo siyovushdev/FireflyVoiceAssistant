@@ -516,7 +516,7 @@ inline void requireMqttRead(const Json& observation,std::string_view source) {
         throw std::invalid_argument("unstated_mqtt_read: payload состояния не соответствует явно заданному смыслу true/false.");
 }
 inline bool selectionPredicate(std::string_view text) {
-    for(const std::string word:{"использ","примен","подключ","управля","читать","читай","через ","без "})
+    for(const std::string word:{"использ","примен","подключ","настраив","настрой","управля","читать","читай","через ","без "})
         if(text.find(word)!=std::string_view::npos)return true;
     return false;
 }
@@ -567,7 +567,8 @@ inline std::vector<std::string> selectionClauses(std::string_view source) {
 inline bool forbiddenSelection(std::string_view source) {
     const auto s=withoutConjunction(instructionText(source));
     return s.find("не использ")!=std::string::npos||s.find("не примен")!=std::string::npos||
-        s.find("не подключ")!=std::string::npos||s.find("не читать")!=std::string::npos||s.find("не читай")!=std::string::npos||
+        s.find("не подключ")!=std::string::npos||s.find("не настраив")!=std::string::npos||
+        s.find("не читать")!=std::string::npos||s.find("не читай")!=std::string::npos||
         s.find("без ")==0||s.find("не ")==0;
 }
 inline std::pair<std::set<std::string>,std::set<std::string>> transports(std::string_view source) {

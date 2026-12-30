@@ -16,6 +16,18 @@ int main(int argc,char** argv) {
         auto empty=firefly::config::ConfigLoader::fromFile(std::string(argv[1])+"/config/empty-home.json");
         admin_test::Directory directory;firefly::config::ConfigStore store(directory.path);store.initialize(empty);
         const auto baseHash=store.current()->contentHash();
+        std::string longRequest = "Создай зону Кабинет и лампу в кабинете, которую можно включать и выключать.\n";
+        while (longRequest.size() <= 1800) longRequest += "Лампа имеет только питание, без яркости.\n";
+        const auto deferred = longRequest + "HTTP и MQTT пока не настраивай.";
+        check(!stagedSetupDocument(deferred) && setupDocumentPrompt(empty,deferred).find("power_setup")==std::string::npos,
+              "excluded transports keep the complete request in logical device mode");
+        check(!stagedSetupDocument(longRequest + "Не настраивай MQTT, HTTP и Modbus TCP.") &&
+              !stagedSetupDocument(longRequest + "Название «MQTT»."),
+              "shared exclusions and quoted names do not request connections");
+        for (const std::string tail : {"MQTT используй, HTTP не настраивай.", "HTTP не настраивай, настрой MQTT.", "Подключи через Modbus."}) {
+            check(stagedSetupDocument(longRequest+tail) && setupDocumentPrompt(empty,tail).find("power_setup")!=std::string::npos,
+                  "explicit transport keeps connection planning in both document sizes");
+        }
         Json wire={{"ops",Json::array({Json::array({"location","Кухня"}),Json::array({"power_device","Кухня","Свет"}),Json::array({"location","Кабинет"}),Json::array({"power_device","Кабинет","Лампа"})})},{"complete",true}};
         std::string input="У меня кухня и кабинет. Добавь Кухня, Свет, Кабинет, Лампа; оба устройства только включать и выключать. ";
         for(int i=0;i<20;++i)input+="Я описываю существующие помещения и хочу сначала увидеть весь план, без отправки команд и без автоматического применения.\n";

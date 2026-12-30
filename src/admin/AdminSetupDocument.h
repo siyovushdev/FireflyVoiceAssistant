@@ -634,11 +634,19 @@ inline void validatePowerSources(const Json& operations,config::Catalog catalog,
 }
 }
 
+// Choose the response schema from instructions, never from excluded transports
+// or quoted payloads. An unqualified Modbus request still needs clarification.
+inline bool requestsSetupTransport(std::string_view input) {
+    for (const auto& clause : setup_source::selectionClauses(input)) {
+        const auto text = setup_source::instructionText(clause);
+        if (!setup_source::forbiddenSelection(text) &&
+            (setup_document::named(text,"MQTT") || setup_document::named(text,"HTTP") ||
+             setup_document::named(text,"Modbus"))) return true;
+    }
+    return false;
+}
+
 inline std::string setupDocumentPrompt(config::Catalog catalog, std::string_view input = {}, const Json& focus=Json::array(), const std::string& contextLocation={}, bool cloud=false) {
-    const auto text=detail::lowercase(input);
-    const bool mqtt=text.find("mqtt")!=std::string::npos;
-    const bool http=text.find("http")!=std::string::npos;
-    const bool modbus=text.find("modbus")!=std::string::npos;
     std::string prompt=R"(You plan Firefly configuration, never execute commands. Read ALL of INPUT_DATA.text, including its final restrictions. CATALOG is the existing configuration. Keep user names in their language; Russian names use nominative case. Do not translate or invent names, endpoints, capabilities, schedules or automation.
 Return exactly ONE valid JSON object, without markdown or commentary. For a complete plan use complete:true and ops, an array of operation arrays. If facts are missing use only a question field with a specific short Russian question. For unsupported work use only an unsupported field with a short Russian reason. Never combine these alternatives. Do not return a partial plan. At most 12 operations.
 One example of valid output syntax (use the user's names instead): {"complete":true,"ops":[["location","Павильон"],["power_device","Павильон","Обогреватель"]]}
@@ -654,7 +662,7 @@ The phrases включать и выключать, включение и вык
 ["add_brightness",zone_name,device_name] only explicitly requested brightness.
 ["bounds",zone_name,device_name,field_name,minimum_number,maximum_number]
 Make only the requested changes. Respect exclusions. A description such as у меня кухня и там лампа asks to create those named objects. Create zones before devices. Keep separate devices in different zones even if their names match. Ask when a referent is ambiguous. Never Save or Apply.)";
-    if(!mqtt&&!http&&!modbus)prompt+="\nNo transport is requested: prepare logical devices only. Do not ask for IP or connection parameters.";
+    if(!requestsSetupTransport(input))prompt+="\nNo transport is requested: prepare logical devices only. Do not ask for IP or connection parameters.";
     else {
         // Do not show the small model unrelated rename/delete examples before
         // a connected-device task: it used to copy them into an invalid plan.
