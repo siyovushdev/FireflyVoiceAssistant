@@ -5,6 +5,7 @@
   "type": "module",
   "engines": { "node": ">=22.12.0" },
   "scripts": {
+    "dev:firefly": "vite --mode firefly",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",
     "test": "tsc -p tsconfig.tests.json && node --test tests/*.test.mjs",
     "build": "vite build && node tests/offline.mjs"

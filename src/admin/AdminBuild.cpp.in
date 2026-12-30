@@ -1,0 +1,8 @@
+#include "AdminBuild.h"
+namespace firefly::admin {
+const char* const BuildHead = "@FIREFLY_BUILD_HEAD@";
+const char* const BuildSource = "@FIREFLY_BUILD_SOURCE@";
+const char* const BuildTime = "@FIREFLY_BUILD_TIME@";
+const bool BuildDirty = @FIREFLY_BUILD_DIRTY@;
+const char* const BuildAssets = "@FIREFLY_BUILD_ASSETS@";
+}

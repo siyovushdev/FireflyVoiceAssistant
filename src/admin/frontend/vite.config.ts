@@ -1,7 +1,12 @@
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+    // Explicit opt-in to the real Admin API via the loopback SSH tunnel.
+    server: mode === 'firefly' ? {
+        host: '127.0.0.1', port: 5173, strictPort: true, cors: false,
+        proxy: { '/api/': { target: 'http://127.0.0.1:18080', changeOrigin: false } },
+    } : undefined,
     base: '/',
     plugins: [vue(), {
         name: 'firefly-explicit-assets',
@@ -18,4 +23,4 @@ export default defineConfig({
         } }
     }],
     build: { target: 'es2022', sourcemap: false, assetsInlineLimit: 0 },
-});
+}));

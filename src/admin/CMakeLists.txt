@@ -94,7 +94,10 @@ foreach(input IN LISTS v2_inputs)
     string(APPEND FIREFLY_ASSETS_MANIFEST "${relative}:${digest}\n")
 endforeach()
 string(SHA256 FIREFLY_BUILD_ASSETS "${FIREFLY_ASSETS_MANIFEST}")
-configure_file(AdminBuild.h.in AdminBuild.h @ONLY)
+# Keep changing commit and asset metadata out of RuntimeWorker.cpp to avoid recompiling it on every commit.
+configure_file(AdminBuild.h AdminBuild.h COPYONLY)
+configure_file(AdminBuild.cpp.in AdminBuild.cpp @ONLY)
+target_sources(firefly_admin_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/AdminBuild.cpp")
 add_custom_command(OUTPUT "${v2_assets}"
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/package-admin-v2.py" "${FIREFLY_ADMIN_DIST_DIR}" "${v2_assets}"
     DEPENDS ${v2_inputs} "${PROJECT_SOURCE_DIR}/scripts/package-admin-v2.py"

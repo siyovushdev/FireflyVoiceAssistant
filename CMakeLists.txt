@@ -320,10 +320,15 @@ if(TARGET firefly-demo)
     if(NOT TARGET firefly-config)
         message(FATAL_ERROR "Relocatable deployment requires FIREFLY_BUILD_CONFIG_TOOLS=ON")
     endif()
+    target_sources(firefly-config PRIVATE "${PROJECT_BINARY_DIR}/src/admin/AdminBuild.cpp")
     target_compile_definitions(firefly-config PRIVATE FIREFLY_CONFIG_BUILD_IDENTITY)
     target_include_directories(firefly-config PRIVATE "${PROJECT_BINARY_DIR}/src/admin")
     install(TARGETS firefly-config RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT firefly-runtime)
     if(FIREFLY_ENABLE_MQTT)
+        # Stage only the integrated application and its two helpers for development.
+        # The standard release component and its dependency checks remain unchanged.
+        install(TARGETS firefly-demo firefly-mqtt-probe-worker firefly-mqtt-publish-worker
+                RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT firefly-dev EXCLUDE_FROM_ALL)
         # Both supervisors resolve fixed siblings through /proc/self/exe.
         # Install the real runtime helpers, never the test adapters.
         foreach(mqtt_program firefly-admin firefly-admin-runtime
