@@ -2,6 +2,7 @@
 #include "firefly/admin/AdminDraft.h"
 #include "firefly/SafetyGate.h"
 #include "firefly/llm/PowerIntent.h"
+#include <future>
 #include <iostream>
 
 using namespace firefly;
@@ -161,6 +162,98 @@ void localPowerCommands(Json doc) {
     model.raw = "A";
     check(std::holds_alternative<actions::Unsupported>(runtime.process(simple).command.action),
           "compact code accepted after switching protocol");
+}
+
+void voicePreview(const Json& doc) {
+    struct Local : Model {
+        bool enabled = true, cloud = false;
+        bool aiFirst() const override { return enabled; }
+        bool cloudCommands() const override { return cloud; }
+        std::promise<void> first;
+        std::string infer(std::string_view text) override {
+            auto output = Model::infer(text);
+            if (inferences == 1) first.set_value();
+            return text == "выключи торшер" ? "D" : output;
+        }
+    };
+    struct Recognizer : voice::SpeechRecognizer {
+        int calls = 0;
+        std::string text = "включи свет на кухне";
+        voice::RecognitionResult recognize(const std::vector<float>&) override {
+            ++calls;
+            return {true, "амина " + text, {}, 0};
+        }
+    };
+    const auto apply = [&](admin::RuntimeWorker& worker) {
+        check(Json::parse(worker.handle(Json{{"method","apply"},{"configuration",doc}}.dump())).at("ok"), "voice apply");
+    };
+    const auto capture = [](admin::RuntimeWorker& worker) {
+        voice::Utterance u;
+        u.inlineWake = u.wakeAdmitted = true;
+        u.inputGeneration = worker.voiceGenerationId();
+        u.audio.assign(16000, .2f);
+        u.speech = {0,16000};
+        return u;
+    };
+    const auto listen = [&](const std::string& finalText, const std::string& raw, bool reapply = false) {
+        Local model;
+        model.raw = raw;
+        admin::RuntimeWorker worker(model);
+        apply(worker);
+        Recognizer rec;
+        const auto early = capture(worker);
+        auto full = early;
+        full.audio.resize(24000, .2f);
+        full.speech.end = 24000;
+        auto preview = worker.prepareVoice(rec, early);
+        // Synchronize on the fake model, without guessing how long inference takes.
+        check(rec.calls == 1 && model.first.get_future().wait_for(std::chrono::seconds(3)) == std::future_status::ready &&
+              model.input == rec.text && model.contract == "{}", "early local inference was not started");
+        const auto before = Json::parse(worker.observe());
+        check(before.at("executions").empty() && before.at("last_voice").is_null() && before.at("last_command").is_null(),
+              "unconfirmed audio produced a command or execution");
+        if (reapply) apply(worker);
+        rec.text = finalText;
+        const auto result = worker.processVoice(rec, full, std::move(preview));
+        const auto state = Json::parse(worker.observe());
+        if (reapply) {
+            check(worker.voiceGenerationId() != early.inputGeneration && result.route == "CANCELLED" &&
+                  state.at("executions").empty() && model.inferences == 1, "stale capture survived Apply");
+        } else if (finalText.empty()) {
+            check(rec.calls == 2 && result.wakeOnly && model.inferences == 1 && state.at("executions").empty(),
+                  "early command survived wake-only final recognition");
+        } else {
+            check(rec.calls == 2 && result.wakePrefixRemoved && result.commandText == finalText &&
+                  model.inferences == (finalText == "включи свет на кухне" ? 1 : 2) && model.input == finalText &&
+                  result.llmTimings.invoked && result.llmTimings.task == "power_plan", "wrong voice preview reuse: " + finalText);
+        }
+        return state;
+    };
+    const auto same = listen("включи свет на кухне", "A");
+    const auto& command = same.at("last_voice").at("command");
+    check(command.at("safety") == "PASS" && command.at("domain") == "PASS" &&
+          command.at("result") == admin_test::typed(actions::GenericAction("action_on","kitchen_light",{})) &&
+          command.at("execution").at("error") == "binding_missing" && same.at("executions").size() == 1,
+          "final voice command skipped validation or dispatched twice");
+    const auto changed = listen("выключи торшер", "A");
+    check(changed.at("executions").size() == 1 && changed.at("executions")[0].at("execution").at("targetId") == "lamp" &&
+          changed.at("executions")[0].at("execution").at("actionId") == "action_off", "early target survived revised STT");
+    check(listen("не включай свет на кухне", "A").at("executions").empty(), "cancelled request executed");
+    listen("", "A");
+    const auto wrong = listen("включи свет на кухне", "B");
+    check(wrong.at("executions").empty() && wrong.at("last_voice").at("command").at("safety") == "REJECT",
+          "opposite preview bypassed safety");
+    listen("включи свет на кухне", "A", true);
+    for (bool cloud : {true,false}) {
+        Local model;
+        model.cloud = cloud;
+        model.enabled = cloud; // cloud with AI first, then local with rules first
+        admin::RuntimeWorker worker(model);
+        apply(worker);
+        Recognizer rec;
+        (void)worker.prepareVoice(rec, capture(worker));
+        check(!worker.canPreviewVoice() && model.inferences == 0 && rec.calls == 0, "ineligible voice preview started");
+    }
 }
 
 void aiFirstCommands(const Json& doc) {
@@ -433,6 +526,7 @@ int main(int argc, char** argv) {
         const auto devices = powerDevices(doc);
         aiFirstCommands(devices);
         localPowerCommands(devices);
+        voicePreview(devices);
         // Real RuntimeWorker command serialization and deterministic-only operational guard.
         admin::RuntimeWorker worker(model);
         check(Json::parse(worker.handle(Json{{"method","apply"},{"configuration",doc}}.dump()))["ok"], "worker apply");

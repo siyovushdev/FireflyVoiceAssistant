@@ -36,6 +36,7 @@ struct SherpaVad::Impl {};
 SherpaVad::SherpaVad(const std::string&) : impl_(std::make_unique<Impl>()) {
     std::cerr << "FIXTURE VAD loaded\n";
 }
+SherpaVad::SherpaVad(const std::string&, float) : impl_(std::make_unique<Impl>()) {}
 SherpaVad::~SherpaVad() { std::cerr << "FIXTURE VAD released\n"; }
 Detection SherpaVad::accept(const float*, int) { return {}; }
 void SherpaVad::reset() { std::cerr << "FIXTURE VAD reset\n"; }

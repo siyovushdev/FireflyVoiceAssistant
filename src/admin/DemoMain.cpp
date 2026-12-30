@@ -33,6 +33,9 @@
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <thread>
+#if defined(__aarch64__) && defined(__linux__)
+#include <sched.h>
+#endif
 
 namespace {
 // Async-signal-safe only: write sig_atomic_t. No mutex, allocation, or C++ teardown.
@@ -245,7 +248,7 @@ int main(int argc, char** argv) {
         firefly::voice::VoiceRecovery recovery;
 #ifdef FIREFLY_WITH_VOICE
         // Access only inside the recovery audio lease, or its idle cleanup lock.
-        std::unique_ptr<firefly::voice::SherpaVad> detector;
+        std::unique_ptr<firefly::voice::SherpaVad> detector, earlyDetector;
         std::unique_ptr<firefly::voice::SherpaRecognizer> recognizer;
         std::unique_ptr<firefly::voice::F2SpeechOutput> speaker;
 #endif
@@ -256,6 +259,7 @@ int main(int argc, char** argv) {
 #ifdef FIREFLY_WITH_VOICE
                 speaker.reset(); runtime.speechStatus("released");
                 recognizer.reset();
+                earlyDetector.reset();
                 detector.reset();
 #endif
                 resources->note("after_voice_release");
@@ -267,6 +271,19 @@ int main(int argc, char** argv) {
 #ifdef FIREFLY_WITH_VOICE
             // CPU models survive device retries, but are released for Setup.
             const auto interrupted = [&] { return stopping != 0 || runtime.setupBlocked(); };
+#if defined(__aarch64__) && defined(__linux__)
+            // On RK3588(S), cores 4–7 are the Cortex-A76 cluster. Limit only
+            // this capture thread and its children, never the whole service.
+            if (voice && wakeConfig.enabled) {
+                cpu_set_t allowed;
+                if (::sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
+                    for (int i = 0; i < CPU_SETSIZE; ++i)
+                        if (i < 4 || i > 7) CPU_CLR(i, &allowed);
+                    if (CPU_COUNT(&allowed) == 4 && ::sched_setaffinity(0, sizeof(allowed), &allowed) != 0)
+                        std::cerr << "VOICE CPU affinity unavailable\n";
+                }
+            }
+#endif
             if (voice) recovery.run({
                 [&] { return stopping != 0; },
                 [&] { return runtime.setupBlocked(); },
@@ -283,12 +300,14 @@ int main(int argc, char** argv) {
                         const bool loading = !detector || !recognizer;
                         if (loading) resources->checkpoint("before_voice_load", firefly::SetupResources::GiBKiB);
                         if (!detector) detector = std::make_unique<firefly::voice::SherpaVad>(vad);
+                        if (wakeConfig.enabled && !earlyDetector)
+                            earlyDetector = std::make_unique<firefly::voice::SherpaVad>(vad, .064f);
                         if (interrupted()) return;
                         if (!recognizer) recognizer = std::make_unique<firefly::voice::SherpaRecognizer>(stt);
                         if (loading) {
                             try { resources->checkpoint("after_voice_load", firefly::SetupResources::GiBKiB); }
                             catch (...) {
-                                recognizer.reset(); detector.reset();
+                                recognizer.reset(); earlyDetector.reset(); detector.reset();
                                 resources->note("voice_load_rejected");
                                 throw;
                             }
@@ -334,9 +353,25 @@ int main(int argc, char** argv) {
                             {"processing_ms", result.processingMs}, {"attempts", attempts}}).dump() + "\n");
                         return result.accepted && !cancelled;
                     };
+                    using Preview = firefly::admin::RuntimeWorker::VoicePreview;
+                    std::future<Preview> early;
+                    const auto propose = [&](std::optional<firefly::voice::Utterance> u) {
+                        if (!u) {
+                            early = {}; // Join discarded STT and local inference before the next capture.
+                        } else if (!interrupted() && runtime.canPreviewVoice()) {
+                            early = std::async(std::launch::async, [&, audio = std::move(*u)] {
+                                return runtime.prepareVoice(*recognizer, audio);
+                            });
+                        }
+                    };
                     const auto process = [&](const firefly::voice::Utterance& u) {
                         const auto epoch = runtime.speechEpoch();
-                        auto result = runtime.processVoice(*recognizer, u);
+                        Preview preview;
+                        if (early.valid()) {
+                            try { preview = early.get(); }
+                            catch (const std::exception&) { /* Continue with the complete recording. */ }
+                        }
+                        auto result = runtime.processVoice(*recognizer, u, std::move(preview));
                         std::cerr << "VOICE_REPLY_READY monotonic_ms="
                             << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() << '\n';
                         const auto cancelled = [&] {
@@ -414,12 +449,13 @@ int main(int argc, char** argv) {
                         }
                         if (value == "WAITING_WAKE" || (!wakeConfig.enabled && value == "listening")) ready();
                     };
-                    if (wakeConfig.enabled)
+                    if (wakeConfig.enabled) {
+                        firefly::voice::VoiceSegmenter earlySegmenter(*earlyDetector, {300, 64, 15000});
                         firefly::voice::runWakeVoiceLoop(*capture, *wake, segmenter, wakeConfig,
                             process, emit, state, interrupted, std::chrono::steady_clock::now,
                             acknowledgementConfig.enabled ? &acknowledgement : nullptr, confirmWake,
-                            [&] { return runtime.wakeInputPolicy(); });
-                    else {
+                            [&] { return runtime.wakeInputPolicy(); }, &earlySegmenter, propose);
+                    } else {
                         std::cerr << "VOICE wake gating explicitly disabled by configuration\n";
                         firefly::voice::runVoiceLoop(*capture, segmenter, process, emit, state, interrupted);
                     }

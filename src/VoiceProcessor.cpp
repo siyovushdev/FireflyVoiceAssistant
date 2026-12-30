@@ -40,6 +40,9 @@ std::optional<std::string> inlineCommand(const std::string& text) {
 }
 }
 VoiceResult VoiceProcessor::process(const Utterance& u) {
+    return processRecognized(recognize(recognizer_, u));
+}
+VoiceResult VoiceProcessor::recognize(SpeechRecognizer& recognizer, const Utterance& u) {
     VoiceResult r; r.inlineWake = u.inlineWake;
     const auto start = std::chrono::steady_clock::now();
     const auto finish = [&] { r.processingMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - start).count(); return r; };
@@ -48,7 +51,7 @@ VoiceResult VoiceProcessor::process(const Utterance& u) {
     try {
         if (!u.error.empty()) { r.error = u.error; return finish(); }
         if (u.audio.empty()) { r.error = "Empty utterance"; return finish(); }
-        r.recognition = recognizer_.recognize(u.audio);
+        r.recognition = recognizer.recognize(u.audio);
         if (!r.recognition.success) { r.recognition.text.clear(); r.error = r.recognition.error; return finish(); }
         r.commandText = r.recognition.text;
         if (u.wakeAdmitted && wakeInvocationOnly(r.recognition.text)) {
@@ -60,12 +63,20 @@ VoiceResult VoiceProcessor::process(const Utterance& u) {
             if (!commandText) { r.error = "Unrecognized or empty leading wake invocation"; return finish(); }
             r.commandText = std::move(*commandText); r.wakePrefixRemoved = true;
         }
+    } catch (const std::exception& e) { r.recognition.text.clear(); r.error = e.what(); }
+    return finish();
+}
+VoiceResult VoiceProcessor::processRecognized(VoiceResult r) {
+    if (!r.recognition.success || r.wakeOnly || !r.error.empty()) return r;
+    const auto start = std::chrono::steady_clock::now();
+    try {
         auto command = handler_(r.commandText);
         r.llmTimings = command.llmTimings;
         r.action = std::move(command.action); r.error = command.error;
         r.route = command.path == CommandPath::FastPath ? "FAST_PATH" :
                   command.path == CommandPath::LlmFallback ? "LLM_FALLBACK" : "INPUT_REJECTED";
     } catch (const std::exception& e) { r.action = actions::Unsupported{}; r.recognition.text.clear(); r.error = e.what(); }
-    return finish();
+    r.processingMs += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - start).count();
+    return r;
 }
 }

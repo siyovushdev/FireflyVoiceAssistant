@@ -19,12 +19,15 @@ struct SherpaVad::Impl {
     const SherpaOnnxVoiceActivityDetector* handle = nullptr;
     ~Impl() { if (handle) SherpaOnnxDestroyVoiceActivityDetector(handle); }
 };
-SherpaVad::SherpaVad(const std::string& model) : impl_(std::make_unique<Impl>()) {
+SherpaVad::SherpaVad(const std::string& model) : SherpaVad(model, .5f) {}
+SherpaVad::SherpaVad(const std::string& model, float silenceSeconds) : impl_(std::make_unique<Impl>()) {
+    if (!std::isfinite(silenceSeconds) || silenceSeconds <= 0)
+        throw std::invalid_argument("VAD silence duration must be positive");
     checkFile(model);
     SherpaOnnxVadModelConfig c{};
     c.sample_rate = SampleRate; c.num_threads = 1; c.provider = "cpu";
     c.silero_vad.model = model.c_str(); c.silero_vad.threshold = .5f;
-    c.silero_vad.min_silence_duration = .5f; c.silero_vad.min_speech_duration = .25f;
+    c.silero_vad.min_silence_duration = silenceSeconds; c.silero_vad.min_speech_duration = .25f;
     c.silero_vad.window_size = FrameSamples; c.silero_vad.max_speech_duration = 20;
     impl_->handle = SherpaOnnxCreateVoiceActivityDetector(&c, 30);
     if (!impl_->handle) throw std::runtime_error("Cannot initialize Silero VAD");

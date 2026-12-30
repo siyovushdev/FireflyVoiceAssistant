@@ -3,6 +3,7 @@
 #include "firefly/dialogue/OperationalDialogue.h"
 #include <string>
 #include <chrono>
+#include <future>
 #include "firefly/voice/VoiceProcessor.h"
 #include "firefly/voice/WakeDetector.h"
 namespace firefly::admin {
@@ -12,7 +13,21 @@ public:
     explicit RuntimeWorker(ContextModel& model) : model_(model), generations_(model) {}
     std::string handle(std::string_view message);
     std::string observe() const;
-    voice::VoiceResult processVoice(voice::SpeechRecognizer& recognizer, const voice::Utterance& utterance);
+    // Owned by one wake session. Destruction joins outstanding local inference.
+    class VoicePreview {
+        friend class RuntimeWorker;
+        std::string text;
+        std::uint64_t generation = 0, epoch = 0;
+        bool inlineWake = false;
+        std::future<std::optional<CommandResult>> inference;
+    };
+    bool canPreviewVoice() const;
+    VoicePreview prepareVoice(voice::SpeechRecognizer& recognizer, const voice::Utterance& utterance);
+    voice::VoiceResult processVoice(voice::SpeechRecognizer& recognizer, const voice::Utterance& utterance,
+                                    VoicePreview preview);
+    voice::VoiceResult processVoice(voice::SpeechRecognizer& recognizer, const voice::Utterance& utterance) {
+        return processVoice(recognizer, utterance, VoicePreview{});
+    }
     void voiceStatus(std::string state, std::string microphone);
     void stop() { cancelSpeech(); generations_.stop(); }
     void cancelSpeech() { ++speechEpoch_; }

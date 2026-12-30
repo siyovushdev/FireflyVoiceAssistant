@@ -509,10 +509,41 @@ voice::WakeInputPolicy RuntimeWorker::wakeInputPolicy() const {
 void RuntimeWorker::speechStatus(std::string state, std::string error) {
     std::lock_guard<std::mutex> lock(diagnostics_); speechState_ = std::move(state); speechError_ = std::move(error);
 }
-voice::VoiceResult RuntimeWorker::processVoice(voice::SpeechRecognizer& recognizer, const voice::Utterance& utterance) {
+bool RuntimeWorker::canPreviewVoice() const {
+    const auto active = generations_.current();
+    return active && !active->powerCatalog.options.empty() && !setupBlocked() &&
+           model_.aiFirst() && !model_.cloudCommands();
+}
+RuntimeWorker::VoicePreview RuntimeWorker::prepareVoice(voice::SpeechRecognizer& recognizer, const voice::Utterance& u) {
+    VoicePreview preview;
+    if (!u.wakeAdmitted || !u.inputGeneration || u.inputGeneration != voiceGenerationId() || !canPreviewVoice())
+        return preview;
+    preview.epoch = speechEpoch();
+    const auto heard = voice::VoiceProcessor::recognize(recognizer, u);
+    if (!heard.recognition.success || heard.wakeOnly || !heard.error.empty() || heard.commandText.empty())
+        return preview;
+    preview.text = heard.commandText;
+    preview.generation = u.inputGeneration;
+    preview.inlineWake = u.inlineWake;
+    preview.inference = std::async(std::launch::async, [this, text = preview.text, generation = preview.generation] {
+        return generations_.previewLocalPower(text, generation);
+    });
+    return preview;
+}
+voice::VoiceResult RuntimeWorker::processVoice(voice::SpeechRecognizer& recognizer, const voice::Utterance& utterance,
+                                                VoicePreview preview) {
     const auto started = std::chrono::steady_clock::now();
     const auto elapsedMs = [&] { return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - started).count(); };
     try {
+        std::optional<voice::VoiceResult> full;
+        std::optional<CommandResult> draft;
+        if (preview.inference.valid()) {
+            // The early recognizer has joined. Reuse the same CPU model while
+            // the NPU is still working, before taking its serialization lock.
+            full = voice::VoiceProcessor::recognize(recognizer, utterance);
+            try { draft = preview.inference.get(); }
+            catch (const std::exception&) { /* Optional inference. Use the normal path. */ }
+        }
         const auto request = generations_.beginRequest();
         const auto& generation = *request->generation();
         if (utterance.inputGeneration && utterance.inputGeneration != generation.id) {
@@ -549,6 +580,11 @@ voice::VoiceResult RuntimeWorker::processVoice(voice::SpeechRecognizer& recogniz
                 CommandResult command; command.path = CommandPath::FastPath; command.action = actions::Unsupported{};
                 return command;
             }
+            if (draft && utterance.wakeAdmitted && preview.inlineWake == utterance.inlineWake &&
+                preview.generation == utterance.inputGeneration && preview.epoch == speechEpoch() &&
+                preview.text == text && canPreviewVoice()) {
+                request->powerPreview_ = std::move(draft);
+            }
             const auto dispatched=generation.executor->production().steadyNowMs();
             const auto result = request->process(text, execution::ExecutionIntent::Production, "voice");
             voiceCommand = commandJson(std::string(text), result, model_.cloudCommands()).dump();
@@ -583,7 +619,7 @@ voice::VoiceResult RuntimeWorker::processVoice(voice::SpeechRecognizer& recogniz
             responseReason = confirmed ? "state_confirmed" : result.execution ? result.execution->error : rejection;
             return result.command;
         });
-        auto result = processor.process(utterance);
+        auto result = full ? processor.processRecognized(std::move(*full)) : processor.process(utterance);
         if (result.wakeOnly) { responseKind = "wake_only"; responseReason = "wake_only"; }
         if (question) { result.route = "OPERATIONAL_QUESTION"; result.llmTimings = questionTimings; }
         if (response.empty() && !result.error.empty()) {
@@ -599,7 +635,7 @@ voice::VoiceResult RuntimeWorker::processVoice(voice::SpeechRecognizer& recogniz
         { std::lock_guard<std::mutex> lock(diagnostics_);
           lastVoice_ = Json{{"audio_detected",true},{"duration_seconds",result.durationSeconds},
               {"processing_ms",result.processingMs},{"speech_seconds",result.speechSeconds},{"stt_ms",result.recognition.latencyMs},{"transcript",result.recognition.text},{"inline",result.inlineWake},
-              {"wake_prefix_removed",result.wakePrefixRemoved},{"wake_only",result.wakeOnly},{"command_text",result.commandText},
+              {"power_preview",request->powerPreview_.has_value()},{"wake_prefix_removed",result.wakePrefixRemoved},{"wake_only",result.wakeOnly},{"command_text",result.commandText},
               {"error",result.error},{"reply_mode",result.replyMode},{"generation_id",result.replyGeneration},
               {"llm",{{"invoked",result.llmTimings.invoked},{"cloud",result.llmTimings.invoked && model_.cloudCommands()},{"task",result.llmTimings.task}}},
               {"reply_text",result.replyText},{"reply_kind",result.replyKind},{"reply_reason",result.replyReason},

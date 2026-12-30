@@ -26,11 +26,15 @@ void runWakeVoiceLoop(AudioSource& capture, WakeDetector& wake, VoiceSegmenter& 
     const std::function<std::chrono::steady_clock::time_point()>& now,
     WakeAcknowledgement* acknowledgement,
     const std::function<bool(const std::vector<float>&)>& confirmWake,
-    const std::function<WakeInputPolicy()>& inputPolicy) {
+    const std::function<WakeInputPolicy()>& inputPolicy,
+    VoiceSegmenter* earlySegmenter,
+    const std::function<void(std::optional<Utterance>)>& early) {
     config.validate();
     if (!config.enabled) throw std::invalid_argument("Wake loop requires enabled wake gating");
     if (confirmWake && !acknowledgement)
         throw std::invalid_argument("STT wake confirmation requires wake acknowledgement");
+    if (earlySegmenter == &segmenter)
+        throw std::invalid_argument("Early detection requires a separate segmenter");
     const auto readPolicy = [&] {
         const auto value = inputPolicy ? inputPolicy() : WakeInputPolicy{config.afterBeepOnly, 0};
         if (value.afterBeepOnly && !acknowledgement)
@@ -65,13 +69,51 @@ void runWakeVoiceLoop(AudioSource& capture, WakeDetector& wake, VoiceSegmenter& 
     std::optional<int64_t> wakeSpeechStart;
     auto deadline = now(), legacyDeadline = now(), captureDeadline = now();
     auto lastAudio = now();
+    // Only one proposal can be live. It belongs to this capture even if a
+    // subsequent wake uses exactly the same input policy and generation.
+    bool earlyActive = false;
+    std::optional<int64_t> earlyWakeStart;
+    const auto finishEarly = [&] {
+        if (!earlyActive) return;
+        earlyActive = false;
+        early(std::nullopt);
+    };
+    const auto startCapture = [&] {
+        segmenter.startSession();
+        earlyWakeStart.reset();
+        if (earlySegmenter && early) earlySegmenter->startSession();
+    };
+    const auto propose = [&](const float* samples, int count, bool inlineWake) {
+        if (!earlySegmenter || !early || earlyActive) return;
+        for (auto& u : earlySegmenter->accept(samples, count)) {
+            if (!u.error.empty() || stopped()) return;
+            if (inlineWake) {
+                // A shorter endpoint can split off the name. Require the
+                // same 128 ms of post-wake speech as the continuation probe.
+                if (u.speech.end < wakeOffset + 128 * 16) {
+                    if (u.speech.end >= wakeOffset - SampleRate) earlyWakeStart = u.speech.start;
+                    continue;
+                }
+                if (earlyWakeStart && *earlyWakeStart < u.speech.start)
+                    u = earlySegmenter->includeEarlierSpeech(u, *earlyWakeStart);
+                if (!u.error.empty()) return;
+            }
+            u.inlineWake = inlineWake;
+            u.wakeAdmitted = true;
+            u.inputGeneration = policy.generation;
+            earlyActive = true;
+            early(std::move(u));
+            return;
+        }
+    };
     auto rearm = [&] {
+        finishEarly();
         wake.reset(); segmenter.startSession(); filled = 0; ring.clear(); continuation.clear(); confirmationPcm.clear(); wakeSpeechStart.reset();
         phase = Phase::WaitingWake; state("WAITING_WAKE");
     };
     auto arm = [&] {
         // The wake frame, playback PCM and buffered echo must never reach STT.
-        segmenter.startSession(); filled = 0;
+        startCapture(); filled = 0;
         deadline = now() + config.commandStartTimeout + std::chrono::milliseconds(segmenter.startConfirmationMs());
         legacyDeadline = now() + config.commandTimeout;
         phase = Phase::WaitingSpeech; state("LISTENING_COMMAND");
@@ -107,21 +149,22 @@ void runWakeVoiceLoop(AudioSource& capture, WakeDetector& wake, VoiceSegmenter& 
         if (inlineWake) {
             auto buffered = ring.snapshot();
             buffered.insert(buffered.end(), continuation.begin(), continuation.end());
-            ring.clear(); continuation.clear(); segmenter.startSession(); wakeSpeechStart.reset();
+            ring.clear(); continuation.clear(); startCapture(); wakeSpeechStart.reset();
             phase = Phase::CapturingInline; state("SPEECH_START"); state("CAPTURING_INLINE_COMMAND");
             captureDeadline = now() + std::chrono::milliseconds(segmenter.maxSpeechMs() + 2000);
             legacyDeadline = now() + config.commandTimeout;
             // One authoritative utterance. Earlier completed speech in the
             // ring is never queued or dispatched as a command.
             for (size_t offset = 0; offset < buffered.size() && !stopped(); offset += FrameSamples) {
-                auto ready = segmenter.accept(buffered.data() + offset,
-                    std::min<size_t>(FrameSamples, buffered.size() - offset));
+                const int count = std::min<size_t>(FrameSamples, buffered.size() - offset);
+                auto ready = segmenter.accept(buffered.data() + offset, count);
                 for (auto& u : ready) {
                     if (inlineUtteranceReady(u)) {
                         submit(std::move(u), true); break;
                     }
                 }
                 if (phase != Phase::CapturingInline) break;
+                propose(buffered.data() + offset, count, true);
             }
         } else {
             ring.clear(); continuation.clear(); segmenter.startSession();
@@ -169,6 +212,7 @@ void runWakeVoiceLoop(AudioSource& capture, WakeDetector& wake, VoiceSegmenter& 
                 };
                 discardReady(confirmationWorker); discardReady(continuationWorker); discardReady(worker);
                 if (!confirmationWorker.valid() && !continuationWorker.valid() && !worker.valid()) {
+                    finishEarly();
                     phase = Phase::ConfigurationDrain; deadline = now() + config.acknowledgementDrain;
                 }
             }
@@ -203,6 +247,7 @@ void runWakeVoiceLoop(AudioSource& capture, WakeDetector& wake, VoiceSegmenter& 
             }
             if (phase != Phase::Reconfiguring && worker.valid() && worker.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
                 auto result = worker.get();
+                finishEarly();
                 if (stopped()) break;
                 emit(result);
                 if (result.wakeOnly) {
@@ -309,11 +354,12 @@ void runWakeVoiceLoop(AudioSource& capture, WakeDetector& wake, VoiceSegmenter& 
                     captureDeadline = now() + std::chrono::milliseconds(segmenter.maxSpeechMs() + 2000);
                     state("SPEECH_START"); state("CAPTURING_COMMAND");
                 }
-                if (utterances.empty()) continue;
                 for (auto& utterance : utterances) {
                     if (phase == Phase::CapturingInline && !inlineUtteranceReady(utterance)) continue;
                     submit(std::move(utterance), phase == Phase::CapturingInline); break;
                 }
+                if (phase == Phase::WaitingSpeech || phase == Phase::Capturing || phase == Phase::CapturingInline)
+                    propose(frame.data(), FrameSamples, phase == Phase::CapturingInline);
             }
         }
         if (acknowledgement) acknowledgement->cancel();
@@ -321,14 +367,16 @@ void runWakeVoiceLoop(AudioSource& capture, WakeDetector& wake, VoiceSegmenter& 
         if (continuationWorker.valid()) continuationWorker.get();
         if (confirmationWorker.valid()) confirmationWorker.wait();
         if (worker.valid()) worker.get();
+        finishEarly();
         state("stopped");
     } catch (...) {
         // Future destruction also joins on exception. Never resume ungated capture.
         if (acknowledgement) acknowledgement->cancel();
-        state("WAKE_UNAVAILABLE");
         if (continuationWorker.valid()) continuationWorker.wait();
         if (confirmationWorker.valid()) confirmationWorker.wait();
         if (worker.valid()) worker.wait();
+        finishEarly();
+        state("WAKE_UNAVAILABLE");
         throw;
     }
 }

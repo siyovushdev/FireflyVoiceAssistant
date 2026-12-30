@@ -106,6 +106,8 @@ public:
         const std::shared_ptr<const RuntimeGeneration>& generation() const { return generation_; }
     private:
         friend class RuntimeGenerations;
+        friend class RuntimeWorker;
+        std::optional<CommandResult> powerPreview_;
         explicit Request(RuntimeGenerations& owner);
         RuntimeGenerations& owner_;
         std::unique_lock<std::timed_mutex> lock_;
@@ -113,6 +115,7 @@ public:
         bool processed_ = false;
     };
     std::unique_ptr<Request> beginRequest();
+    std::optional<CommandResult> previewLocalPower(std::string_view input, std::uint64_t generation);
     GenerationResult process(std::string_view input,
         execution::ExecutionIntent execution = execution::ExecutionIntent::None,
         std::string source = "text");

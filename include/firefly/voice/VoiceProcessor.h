@@ -22,6 +22,8 @@ public:
     VoiceProcessor(SpeechRecognizer& recognizer, CommandEngine& engine)
         : VoiceProcessor(recognizer, [&engine](std::string_view text) { return engine.process(text); }) {}
     VoiceProcessor(SpeechRecognizer& recognizer, CommandHandler handler) : recognizer_(recognizer), handler_(std::move(handler)) {}
+    static VoiceResult recognize(SpeechRecognizer& recognizer, const Utterance& utterance);
+    VoiceResult processRecognized(VoiceResult result);
     VoiceResult process(const Utterance& utterance);
 private:
     SpeechRecognizer& recognizer_;

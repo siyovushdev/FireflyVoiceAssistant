@@ -5,6 +5,7 @@ namespace firefly::voice {
 class SherpaVad final : public SpeechDetector {
 public:
     explicit SherpaVad(const std::string& model);
+    SherpaVad(const std::string& model, float silenceSeconds);
     ~SherpaVad() override;
     Detection accept(const float*, int) override;
     void reset() override;

@@ -442,6 +442,20 @@ std::unique_ptr<RuntimeGenerations::Request> RuntimeGenerations::beginRequest() 
     if (setupBlocked()) throw std::runtime_error("setup_in_progress");
     return std::unique_ptr<Request>(new Request(*this));
 }
+std::optional<CommandResult> RuntimeGenerations::previewLocalPower(std::string_view input, std::uint64_t generation) {
+    // A speculative request must neither queue behind Setup/Apply nor leave this
+    // device. Check the backend again under the same lock as profile changes.
+    std::unique_lock<std::timed_mutex> lock(operation_, std::try_to_lock);
+    if (!lock || stopping_ || setupBlocked() || !model_.aiFirst() || model_.cloudCommands() || !model_.ready())
+        return {};
+    const auto active = current();
+    if (!active || active->id != generation) return {};
+    Busy busy(busy_);
+    GenerationResult draft{active, {}, std::nullopt, {}};
+    if (!powerPlan(model_, input, draft) || !draft.command.llmTimings.invoked || !draft.command.error.empty())
+        return {};
+    return std::move(draft.command);
+}
 GenerationResult RuntimeGenerations::process(std::string_view input, execution::ExecutionIntent execution, std::string source) {
     return beginRequest()->process(input, execution, std::move(source));
 }
@@ -565,7 +579,7 @@ GenerationResult RuntimeGenerations::Request::process(std::string_view input, ex
     if (relative) {
         result.command = std::move(*relative);
         if (result.command.languageRoute == "BRIGHTNESS_REQUIRED") result.clarification = result.command.reason;
-    } else if (!aiFirst || !powerPlan(owner_.model_, input, result)) {
+    } else if (!aiFirst || !powerPlan(owner_.model_, input, result, powerPreview_)) {
         result.command = engine.process(input, aiFirst);
         result.command.llmTimings = bound.timings;
     }

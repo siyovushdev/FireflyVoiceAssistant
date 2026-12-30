@@ -241,7 +241,8 @@ const std::string& powerPlanPrompt(const RuntimeGeneration& generation, bool clo
     return rules;
 }
 
-bool powerPlan(ContextModel& model, std::string_view original, GenerationResult& result) {
+bool powerPlan(ContextModel& model, std::string_view original, GenerationResult& result,
+               const std::optional<CommandResult>& preview) {
     const auto& domain = result.generation->domain;
     const auto& catalog = domain.snapshot()->configuration();
     if (catalog.schemaVersion != 2 || !validInput(original)) return false;
@@ -279,7 +280,13 @@ bool powerPlan(ContextModel& model, std::string_view original, GenerationResult&
     }
     const bool cloud = model.cloudCommands();
     const bool compact = useCodes(*result.generation,cloud);
-    try {
+    // Only the bytes from the completed local inference can be reused. Decode,
+    // grounding, SafetyGate and domain checks still run on the full utterance.
+    if (preview && !cloud) {
+        cmd.rawOutput = preview->rawOutput;
+        timings = preview->llmTimings;
+        cmd.latencyMs = preview->latencyMs;
+    } else try {
         model.prepareCommandContext(powerPlanPrompt(*result.generation,cloud));
         timings.contextMs = elapsed();
         // Keep the escaped text envelope in both modes. The local table is
@@ -290,13 +297,13 @@ bool powerPlan(ContextModel& model, std::string_view original, GenerationResult&
         timings.prefillMs = metrics.value("prefill_ms",0.0);
         timings.generationMs = metrics.value("generation_ms",0.0);
         timings.outputTokens = metrics.value("output_tokens",0);
+        cmd.latencyMs = elapsed();
     } catch (...) {
         cmd.latencyMs = elapsed();
         cmd.error = "model_unavailable";
         result.clarification = "Не удалось получить ответ от модели. Команду не отправила.";
         return true;
     }
-    cmd.latencyMs = elapsed();
     cmd.decodeStatus = llm::DecodeStatus::InvalidShape;
     cmd.invalidModelOutput = true;
     if (cmd.rawOutput.size() > 1024) return true;
