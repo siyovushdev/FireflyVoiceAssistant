@@ -16,7 +16,7 @@ Start with the [architecture](docs/architecture.md), [build and isolated tests](
 
 [AI Setup](docs/ai-setup-prompts.md) checks connection details, actions and readback against the original request. A draft can contain MQTT settings in either build. Applying a configuration with an enabled MQTT connection requires MQTT support. Only independent [device telemetry](docs/device-telemetry.md) can confirm state.
 
-The default voice flow is [wake → beep → command](docs/after-beep-voice-input.md). [Inline input](docs/voice-input-modes.md), [STT wake confirmation](docs/wake-stt-confirmation.md) and [grounded questions and F2 replies](docs/operational-voice-dialogue.md) are optional. See also [natural feedback](docs/operational-natural-feedback.md), [F2 latency measurements](docs/operational-f2-latency.md), the [F2 pilot handoff](docs/f2-voice-pilot-handoff.md) and the [Amina/Amila model revision](docs/amina-amila-release.md).
+The default voice flow is [wake → beep → command](docs/after-beep-voice-input.md). [Inline input](docs/voice-input-modes.md), [STT wake confirmation](docs/wake-stt-confirmation.md) and [grounded questions and F2 replies](docs/operational-voice-dialogue.md) are optional. See also [natural feedback](docs/operational-natural-feedback.md), [F2 latency measurements](docs/operational-f2-latency.md), the [F2 pilot handoff](docs/f2-voice-pilot-handoff.md) and the [current Amina wake model](docs/amina-inline-release.md).
 
 ## M19 installation observed on 2026-10-16
 

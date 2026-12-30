@@ -89,7 +89,7 @@ Verify a command, a private AI Setup draft and the return to commands on the tar
 
 Use a fresh clean checkout at the reviewed exact commit, with existing matching pinned dependencies. The proven scheme builds natively on Firefly, serially under bounded CPU/memory/I/O limits, without executing the assistant or touching NPU/microphone. Do not build when the board's memory/disk budget is inadequate. The control PC cannot directly produce an aarch64 release with its native compiler.
 
-For current sources, CMake selects the [Amina/Amila wake model](amina-amila-release.md). Native production packaging tests with `FIREFLY_ENABLE_MQTT=ON` also require `FIREFLY_MQTT_PACKAGE_ROOT` (Mosquitto 2.0.18), `FIREFLY_TLS_PACKAGE_ROOT` (Ubuntu 22.04 aarch64 TLS sysroot) and `FIREFLY_MQTT_PROVENANCE` (verified dependency record).
+For current sources, CMake selects the [Amina inline wake model](amina-inline-release.md). Native production packaging tests with `FIREFLY_ENABLE_MQTT=ON` also require `FIREFLY_MQTT_PACKAGE_ROOT` (Mosquitto 2.0.18), `FIREFLY_TLS_PACKAGE_ROOT` (Ubuntu 22.04 aarch64 TLS sysroot) and `FIREFLY_MQTT_PROVENANCE` (verified dependency record).
 
 The following example records the dependency locations used for the [M19 build](production-baseline.md) at `c7fa149`. Revalidate them for the selected source revision.
 

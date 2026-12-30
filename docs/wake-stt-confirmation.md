@@ -53,6 +53,8 @@ and cancellation checks. `WAKE_CONFIRMATION_TIMEOUT` means no late beep.
 Raw audio is kept in bounded RAM only by this feature. Existing separately
 enabled wake-debug recording is unchanged. Logs can contain nearby speech.
 
+See the [current model and Firefly replay results](amina-inline-release.md) for measurements with both input paths.
+
 ## Recorded development checks before the two-stream revision
 
 On the previously exposed 53 positive KWS candidates with an available real

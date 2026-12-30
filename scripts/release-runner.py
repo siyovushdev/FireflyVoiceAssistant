@@ -126,7 +126,7 @@ def approved_assets(candidate, previous, approved, built_assets):
 
 
 def preservation_contract(old, new, old_release, new_release):
-    """Frozen properties/modes; explicit MQTT additions and one pinned wake revision.
+    """Frozen properties/modes, explicit MQTT additions and pinned wake upgrades.
 
     Legacy M19 manifests lack mode metadata. In that case the previously verified
     immutable release is the mode authority, never an inferred filename policy.
@@ -146,23 +146,22 @@ def preservation_contract(old, new, old_release, new_release):
     old_wake = old.get('dependencies', {})
     new_wake = new.get('dependencies', {})
     wake_upgrade = {}
-    if ((old_wake.get('amina_wake'), old_wake.get('amina_sha256')) ==
-            ('v3', 'bc42cb869d2aace69c5bdf9333c502b96dedfa85df97676be85f5c289dc057d1') and
-            (new_wake.get('amina_wake'), new_wake.get('amina_sha256')) ==
-            ('v3-amila-20261029', '24000c0e3f9fd3249f56e5f836719aba8f7a3f23c1f4a2c571bdf0bf6cc8a1dd')):
-        # Only this exact model/worker/metadata revision may change together.
-        # These pins are cross-checked against the ordinary package verifier.
-        wake_upgrade = {
-            'share/firefly/wake/amina-v3.tflite': (
-                ('bc42cb869d2aace69c5bdf9333c502b96dedfa85df97676be85f5c289dc057d1', 60912),
-                ('24000c0e3f9fd3249f56e5f836719aba8f7a3f23c1f4a2c571bdf0bf6cc8a1dd', 61080)),
-            'share/firefly/wake/amina_worker.py': (
-                ('74ebee6c765c205131086891fda9b47d802959a688337c3045d7acc2c7346b63', 5732),
-                ('e9db1780ce3f560b04b4c1b94db6b4e018680d3582d8266ceed76cd14a45ffff', 5732)),
-            'share/firefly/wake/manifest.json': (
-                ('7c097b8d1b7b6bf9735fd2df11aa4117f1c8916cfe563052330511ace6b416ed', 394),
-                ('1873f5e3afd51678f5f81f28aeae67494daed0abd5fda98b0306daf78271bde1', 517)),
-        }
+    previous_version, version = old_wake.get('amina_wake'), new_wake.get('amina_wake')
+    if previous_version != version or old_wake.get('amina_sha256') != new_wake.get('amina_sha256'):
+        # A verifiable old release is not automatically an approved upgrade.
+        if (previous_version, version) not in (
+                ('v3', 'v3-amila-20261029'),
+                ('v3', 'v3-inline-20261230'),
+                ('v3-amila-20261029', 'v3-inline-20261230')):
+            raise RuntimeError('Frozen contract changed: unapproved wake transition')
+        from packaging.firefly_release import AMINA_RELEASES, WAKE_MODEL
+        old_pins, new_pins = AMINA_RELEASES[previous_version], AMINA_RELEASES[version]
+        if (old_wake.get('amina_sha256') != old_pins['model'][0] or
+                new_wake.get('amina_sha256') != new_pins['model'][0]):
+            raise RuntimeError('Frozen contract changed: wrong wake identity')
+        for path, key in [(WAKE_MODEL, 'model'), ('share/firefly/wake/amina_worker.py', 'worker'),
+                          ('share/firefly/wake/manifest.json', 'manifest')]:
+            wake_upgrade[path] = (old_pins[key], new_pins[key])
         if not wake_upgrade.keys() <= before.keys() or not wake_upgrade.keys() <= after.keys():
             raise RuntimeError('Frozen contract changed: incomplete wake revision')
     additions = set(after) - set(before)

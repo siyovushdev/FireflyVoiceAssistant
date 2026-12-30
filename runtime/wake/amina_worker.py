@@ -15,7 +15,7 @@ import numpy as np
 from ai_edge_litert.interpreter import Interpreter
 from pymicro_features import MicroFrontend
 
-MODEL_SHA256 = "24000c0e3f9fd3249f56e5f836719aba8f7a3f23c1f4a2c571bdf0bf6cc8a1dd"
+MODEL_SHA256 = "5e05b3f21c29ec448f93b2fba0e01114ebfac9291769473e098403f793a67082"
 
 
 class Engine:

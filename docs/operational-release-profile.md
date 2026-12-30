@@ -8,8 +8,8 @@ authorized installation window is still required. Do not reuse a consumed plan.
 
 1. Build a clean exact commit with the pinned offline aarch64 SDK, using
    `scripts/m20-arm64-candidate.py ... --operational-voice`. The candidate contains
-   both MQTT workers and the unchanged Amila wake revision. Its manifest pins the
-   seven existing Russian F2 assets; it contains no downloaded or new model.
+   both MQTT workers and the [pinned Amina revision](amina-inline-release.md).
+   Its manifest also pins the seven existing Russian F2 assets.
 2. As root, call `packaging.voice_profile.provision_models(source, destination)`
    with the verified existing F2 directory and
    `/opt/firefly/voice-assistant/models/tts`. This publishes an independent

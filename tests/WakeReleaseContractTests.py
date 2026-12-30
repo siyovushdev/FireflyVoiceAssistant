@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import importlib.util
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -23,16 +24,15 @@ def fixture(root, version):
     wake = root / 'share/firefly/wake'
     wake.mkdir(parents=True)
     current = version == release.AMINA_VERSION
-    shutil.copyfile(SOURCE / (release.AMINA_SOURCE if current else 'assets/wake/amina-v3.tflite'),
-                    wake / 'amina-v3.tflite')
+    manifest = SOURCE / ('assets/wake/manifest.json' if current else f'tests/fixtures/wake-{version}-manifest.json')
+    metadata = json.loads(manifest.read_bytes())
+    shutil.copyfile(manifest, wake / 'manifest.json')
+    shutil.copyfile(SOURCE / 'assets/wake' / metadata.get('source_file', metadata['file']), wake / 'amina-v3.tflite')
     worker = (SOURCE / 'runtime/wake/amina_worker.py').read_text()
     if not current:
-        # This revision changes the SHA constant only: recover exact old worker
-        # bytes for the legacy-package regression, without downloading Git data.
-        worker = worker.replace(release.AMINA_SHA256, release.LEGACY_AMINA_SHA256)
+        # Both older workers differ only by their pinned model SHA.
+        worker = worker.replace(release.AMINA_SHA256, metadata['sha256'])
     (wake / 'amina_worker.py').write_text(worker)
-    shutil.copyfile(SOURCE / ('assets/wake/manifest.json' if current else
-                             'tests/fixtures/wake-v3-manifest.json'), wake / 'manifest.json')
     for name, content in [('lib/frozen.so', b'unchanged'), ('share/firefly/config/empty-home.json', b'{}'),
                           ('share/firefly/systemd/firefly-voice-assistant.service', b'frozen unit\n')]:
         path = root / name
@@ -54,6 +54,8 @@ class WakeReleaseTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.old, self.new = self.root / 'old', self.root / 'new'
         self.before = fixture(self.old, 'v3')
+        self.amila = self.root / 'amila'
+        self.middle = fixture(self.amila, 'v3-amila-20261029')
         self.after = fixture(self.new, release.AMINA_VERSION)
 
     def tearDown(self):
@@ -61,24 +63,32 @@ class WakeReleaseTests(unittest.TestCase):
 
     def test_exact_legacy_and_current_pairs_remain_verifiable(self):
         self.assertEqual(release.verify_wake_assets(self.old, self.before), 'v3')
+        self.assertEqual(release.verify_wake_assets(self.amila, self.middle), 'v3-amila-20261029')
         self.assertEqual(release.verify_wake_assets(self.new, self.after), release.AMINA_VERSION)
 
     def test_promoted_bytes_are_the_source_selected_in_manifest(self):
         m = json.loads((SOURCE / 'assets/wake/manifest.json').read_text())
         p = SOURCE / 'assets/wake' / m['source_file']
+        self.assertEqual(m['revision'], release.AMINA_VERSION)
+        self.assertEqual(m['file'], Path(release.WAKE_MODEL).name)
+        self.assertEqual(p, SOURCE / release.AMINA_SOURCE)
         self.assertEqual((m['sha256'], m['bytes']), (release.AMINA_SHA256, release.AMINA_BYTES))
         self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), m['sha256'])
         self.assertEqual(hashlib.sha256((SOURCE / 'assets/wake/amina-v3.tflite').read_bytes()).hexdigest(), release.LEGACY_AMINA_SHA256)
 
     def test_mixed_model_worker_or_metadata_is_rejected(self):
-        for relative in [release.WAKE_MODEL, 'share/firefly/wake/amina_worker.py', 'share/firefly/wake/manifest.json']:
-            with self.subTest(relative=relative):
-                path = self.new / relative
-                original = path.read_bytes()
-                path.write_bytes((self.old / relative).read_bytes())
-                with self.assertRaises(release.ReleaseError):
-                    release.verify_wake_assets(self.new, self.after)
-                path.write_bytes(original)
+        for src, dst in permutations((self.old, self.amila, self.new), 2):
+            for name in ['amina-v3.tflite', 'amina_worker.py', 'manifest.json']:
+                with self.subTest(src=src.name, dst=dst.name, name=name):
+                    relative = Path('share/firefly/wake') / name
+                    path = dst / relative
+                    original = path.read_bytes()
+                    path.write_bytes((src / relative).read_bytes())
+                    try:
+                        with self.assertRaises(release.ReleaseError):
+                            release.verify_wake_assets(dst)
+                    finally:
+                        path.write_bytes(original)
 
     def test_invented_revision_and_tampering_are_rejected(self):
         for key, value in [('amina_wake', 'anything'), ('amina_sha256', '0' * 64)]:
@@ -87,12 +97,22 @@ class WakeReleaseTests(unittest.TestCase):
             with self.assertRaises(release.ReleaseError):
                 release.verify_wake_assets(self.new, bad)
         path = self.new / release.WAKE_MODEL
-        path.write_bytes(path.read_bytes()[:-1] + b'X')
+        data = bytearray(path.read_bytes())
+        data[-1] ^= 1
+        path.write_bytes(data)
         with self.assertRaises(release.ReleaseError):
             release.verify_wake_assets(self.new, self.after)
 
+    def test_only_forward_promotions_are_admitted(self):
+        for before, after, src, dst in [(self.before, self.middle, self.old, self.amila),
+                                        (self.before, self.after, self.old, self.new),
+                                        (self.middle, self.after, self.amila, self.new)]:
+            with self.subTest(src=src.name, dst=dst.name):
+                runner.preservation_contract(before, after, src, dst)
+                with self.assertRaises(RuntimeError):
+                    runner.preservation_contract(after, before, dst, src)
+
     def test_only_the_exact_coupled_upgrade_preserves_other_frozen_files(self):
-        runner.preservation_contract(self.before, self.after, self.old, self.new)
         for fault in ['model', 'worker', 'manifest', 'other', 'remove', 'extra', 'shared', 'property',
                       'mode', 'revision', 'physical', 'incomplete', 'old-identity']:
             with self.subTest(fault=fault):
@@ -113,7 +133,7 @@ class WakeReleaseTests(unittest.TestCase):
                 elif fault == 'incomplete': bad['artifacts'] = [e for e in bad['artifacts'] if not e['path'].endswith('amina_worker.py')]
                 elif fault == 'old-identity': bad['dependencies']['amina_sha256'] = release.LEGACY_AMINA_SHA256
                 with self.assertRaises(RuntimeError):
-                    runner.preservation_contract(self.before, bad, self.old, self.new)
+                    runner.preservation_contract(self.middle, bad, self.amila, self.new)
                 target.write_bytes(original)
                 target.chmod(0o644)
 
@@ -127,7 +147,8 @@ class WakeReleaseTests(unittest.TestCase):
 
     def test_clean_cmake_build_data_and_component_install_select_promoted_model(self):
         build, stage = self.root / 'build', self.root / 'stage'
-        before = (SOURCE / 'assets/wake/amina-v3.tflite').stat()
+        historical = [SOURCE / 'assets/wake' / name for name in ('amina-v3.tflite', 'amina-v3-amila-20261029.tflite')]
+        before = {path: path.stat() for path in historical}
         env = dict(os.environ)
         for key in ['DISPLAY', 'FIREFLY_OWNER_ACCEPTED', 'LD_PRELOAD', 'LD_LIBRARY_PATH']:
             env.pop(key, None)
@@ -140,9 +161,10 @@ class WakeReleaseTests(unittest.TestCase):
         self.assertEqual(release.verify_wake_assets(build), release.AMINA_VERSION)
         self.assertEqual(release.verify_wake_assets(stage), release.AMINA_VERSION)
         self.assertFalse((stage / release.WAKE_MODEL).is_symlink())
-        after = (SOURCE / 'assets/wake/amina-v3.tflite').stat()
-        self.assertEqual((before.st_ino, before.st_mtime_ns, before.st_ctime_ns),
-                         (after.st_ino, after.st_mtime_ns, after.st_ctime_ns))
+        for path, old in before.items():
+            after = path.stat()
+            self.assertEqual((old.st_ino, old.st_mtime_ns, old.st_ctime_ns),
+                             (after.st_ino, after.st_mtime_ns, after.st_ctime_ns))
 
 
 if __name__ == '__main__':

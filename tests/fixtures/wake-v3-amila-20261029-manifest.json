@@ -1,0 +1,17 @@
+{
+  "name": "Amina v3 — Amila revision",
+  "file": "amina-v3.tflite",
+  "sha256": "24000c0e3f9fd3249f56e5f836719aba8f7a3f23c1f4a2c571bdf0bf6cc8a1dd",
+  "cutoff": 0.99,
+  "window": 7,
+  "aggregation": "mean_of_last_7_scores",
+  "sample_rate": 16000,
+  "capture_channels": 2,
+  "asr_channel_index": 1,
+  "input": "int8 [1,3,40]",
+  "output": "uint8 [1,1]; use model scale and zero_point",
+  "state_tensors": 14,
+  "revision": "v3-amila-20261029",
+  "source_file": "amina-v3-amila-20261029.tflite",
+  "bytes": 61080
+}

@@ -275,14 +275,13 @@ if(FIREFLY_BUILD_ADMIN)
     add_subdirectory(src/admin)
 endif()
 
-# Preserve the original v3 source asset; promote the Amila revision under the
-# stable installed filename. Only this small, explicitly versioned model changes.
+# Preserve both earlier v3 assets and install the selected revision under the stable name.
 include(GNUInstallDirs)
 file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/share/firefly/wake")
 set(FIREFLY_WAKE_MODEL_REFERENCE "" CACHE FILEPATH "Exact immutable installed Amina model for no-copy builds")
-set(wake_source "${PROJECT_SOURCE_DIR}/assets/wake/amina-v3-amila-20261029.tflite")
+set(wake_source "${PROJECT_SOURCE_DIR}/assets/wake/amina-v3-inline-20261230.tflite")
 file(SHA256 "${wake_source}" wake_source_sha)
-if(NOT wake_source_sha STREQUAL "24000c0e3f9fd3249f56e5f836719aba8f7a3f23c1f4a2c571bdf0bf6cc8a1dd")
+if(NOT wake_source_sha STREQUAL "5e05b3f21c29ec448f93b2fba0e01114ebfac9291769473e098403f793a67082")
     message(FATAL_ERROR "Promoted Amina source differs from its pinned model")
 endif()
 if(FIREFLY_WAKE_MODEL_REFERENCE)

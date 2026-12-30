@@ -67,10 +67,10 @@ PRODUCTION_SHA256 = {
 }
 ADMIN_MODEL_BYTES = 4848176220
 LEGACY_AMINA_SHA256 = "bc42cb869d2aace69c5bdf9333c502b96dedfa85df97676be85f5c289dc057d1"
-AMINA_SHA256 = "24000c0e3f9fd3249f56e5f836719aba8f7a3f23c1f4a2c571bdf0bf6cc8a1dd"
+AMINA_SHA256 = "5e05b3f21c29ec448f93b2fba0e01114ebfac9291769473e098403f793a67082"
 AMINA_BYTES = 61080
-AMINA_VERSION = "v3-amila-20261029"
-AMINA_SOURCE = "assets/wake/amina-v3-amila-20261029.tflite"
+AMINA_VERSION = "v3-inline-20261230"
+AMINA_SOURCE = "assets/wake/amina-v3-inline-20261230.tflite"
 WAKE_MODEL = "share/firefly/wake/amina-v3.tflite"
 # Coupled, exact identities: old releases remain verifiable, new staging uses
 # the promoted revision. No arbitrary model or worker can enter this contract.
@@ -80,10 +80,15 @@ AMINA_RELEASES = {
         "worker": ("74ebee6c765c205131086891fda9b47d802959a688337c3045d7acc2c7346b63", 5732),
         "manifest": ("7c097b8d1b7b6bf9735fd2df11aa4117f1c8916cfe563052330511ace6b416ed", 394),
     },
-    AMINA_VERSION: {
-        "model": (AMINA_SHA256, AMINA_BYTES),
+    "v3-amila-20261029": {
+        "model": ("24000c0e3f9fd3249f56e5f836719aba8f7a3f23c1f4a2c571bdf0bf6cc8a1dd", 61080),
         "worker": ("e9db1780ce3f560b04b4c1b94db6b4e018680d3582d8266ceed76cd14a45ffff", 5732),
         "manifest": ("1873f5e3afd51678f5f81f28aeae67494daed0abd5fda98b0306daf78271bde1", 517),
+    },
+    AMINA_VERSION: {
+        "model": (AMINA_SHA256, AMINA_BYTES),
+        "worker": ("5c483a850ed9889de72c402243ee8d6b5915ad3424a3657af60871ef0a539e28", 5732),
+        "manifest": ("959f840851d173f174a7d475be186300557b6dee0540f92cc1870bab3ac3d34a", 520),
     },
 }
 PINNED_PYTHON_PACKAGES = {
