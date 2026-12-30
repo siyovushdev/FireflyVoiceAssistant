@@ -79,7 +79,11 @@ void aiFirstCommands(Json doc) {
         check(r.command.action == actions::CandidateResult(action) && r.groupActions.empty() && r.clarification.empty() &&
               !r.execution && r.groupExecutions.empty(), text + " wrong preview " + r.command.reason);
     };
+    const auto startupPrompt = model.prompt;
     single(simple, "[[1,1]]", on);
+    check(model.prompt == startupPrompt && !startupPrompt.empty(), "first command required a new system prompt");
+    single("А выруби-ка вентилятор", "[[3,0]]", GenericAction("action_off","ventilator",{}));
+    single("А вруби-ка вентилятор", "[[3,1]]", GenericAction("action_on","ventilator",{}));
     single("Выключи свет на кухне", "[[1,0]]", off);
     single("Сделай так, чтобы на кухне было светло", "[[1,1]]", on);
     single("А можешь погасить свет в спальне?", "[ [ 2, 0 ] ]", lampOff);

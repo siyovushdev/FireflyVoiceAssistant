@@ -188,6 +188,16 @@ std::shared_ptr<const RuntimeGeneration> RuntimeGenerations::current() const {
     return std::atomic_load(&active_);
 }
 namespace {
+// Keep the next local command's system prompt resident after admission,
+// Setup and read-only questions. Per-request catalog data is never cached.
+std::string idlePrompt(const RuntimeGeneration& generation, const ContextModel& model) {
+    const auto& catalog = generation.domain.snapshot()->configuration();
+    if (model.aiFirst() && !model.cloudCommands() && catalog.schemaVersion == 2 &&
+        std::any_of(catalog.devices.begin(), catalog.devices.end(), [&](const auto& device) {
+            return llm::powerChoices(generation.domain,device).has_value();
+        })) return powerPlanPrompt();
+    return generation.defaultPrompt();
+}
 struct Busy {
     std::atomic<bool>& flag;
     explicit Busy(std::atomic<bool>& flag) : flag(flag) { flag = true; }
@@ -222,13 +232,13 @@ void RuntimeGenerations::apply(config::Catalog catalog) {
     int nextContextTokens = -1;
     try {
         for (const auto& [id,context] : next->targetContexts) { (void)id; nextContextTokens = std::max(nextContextTokens,admitContext(context)); }
-        model_.useContext(next->defaultPrompt()); ready_ = !setupBlocked() && model_.ready();
+        model_.useContext(idlePrompt(*next, model_)); ready_ = !setupBlocked() && model_.ready();
     } catch (...) {
         const auto error = std::current_exception();
-        if (const auto old = current()) try { model_.useContext(old->defaultPrompt()); } catch (...) {}
+        if (const auto old = current()) try { model_.useContext(idlePrompt(*old, model_)); } catch (...) {}
         ready_ = !setupBlocked() && model_.ready(); std::rethrow_exception(error);
     }
-    contextTokens_ = next->targetContexts.empty() ? model_.contextTokens() : nextContextTokens;
+    contextTokens_ = std::max(model_.contextTokens(), nextContextTokens);
     std::atomic_store(&active_, next);
     ++nextGeneration_;
     // The old generation may still be held by an external reader. Once the
@@ -250,10 +260,10 @@ void RuntimeGenerations::preflight(config::Catalog catalog) {
     next->executor->reconcile(*old->executor);
     try {
         for (const auto& [id,context] : next->targetContexts) { (void)id; (void)admitContext(context); }
-        model_.useContext(next->defaultPrompt()); model_.useContext(old->defaultPrompt()); ready_ = !setupBlocked() && model_.ready();
+        model_.useContext(idlePrompt(*next, model_)); model_.useContext(idlePrompt(*old, model_)); ready_ = !setupBlocked() && model_.ready();
     } catch (...) {
         const auto error = std::current_exception();
-        try { model_.useContext(old->defaultPrompt()); } catch (...) {}
+        try { model_.useContext(idlePrompt(*old, model_)); } catch (...) {}
         ready_ = !setupBlocked() && model_.ready(); std::rethrow_exception(error);
     }
 }
@@ -271,11 +281,11 @@ std::string RuntimeGenerations::suggest(std::string_view entity, std::string_vie
     std::string raw;
     try {
         if(model_.setupRequired()) { model_.useAdminContext(prompt,128); raw=model_.inferAdmin(name); }
-        else { model_.useContext(prompt); raw=model_.infer(name); model_.useContext(active->defaultPrompt()); }
+        else { model_.useContext(prompt); raw=model_.infer(name); model_.useContext(idlePrompt(*active, model_)); }
         ready_ = !setupBlocked() && model_.ready();
     } catch (...) {
         const auto error = std::current_exception();
-        if(!model_.setupRequired()) try { model_.useContext(active->defaultPrompt()); } catch (...) {}
+        if(!model_.setupRequired()) try { model_.useContext(idlePrompt(*active, model_)); } catch (...) {}
         ready_ = !setupBlocked() && model_.ready();
         std::rethrow_exception(error);
     }
@@ -310,11 +320,11 @@ std::string RuntimeGenerations::draft(std::string_view entity, std::string_view 
             if (decoded) proposal.update(*decoded); else failed = "invalid_ai_response";
             if (!failed.empty()) break;
         }
-        if(!model_.setupRequired()) model_.useContext(active->defaultPrompt());
+        if(!model_.setupRequired()) model_.useContext(idlePrompt(*active, model_));
         ready_ = !setupBlocked() && model_.ready();
     } catch (...) {
         const auto error = std::current_exception();
-        if(!model_.setupRequired()) try { model_.useContext(active->defaultPrompt()); } catch (...) {}
+        if(!model_.setupRequired()) try { model_.useContext(idlePrompt(*active, model_)); } catch (...) {}
         ready_ = !setupBlocked() && model_.ready(); std::rethrow_exception(error);
     }
     auto result = suggestionReply(trace,failed.empty(),retries);
@@ -373,7 +383,7 @@ void RuntimeGenerations::prepareRestore() {
         auto lock = lockOperation(); Busy busy(busy_);
         const auto active = current();
         if (!active) throw std::runtime_error("No confirmed runtime generation");
-        model_.leaveSetup(active->defaultPrompt());
+        model_.leaveSetup(idlePrompt(*active, model_));
         if (!model_.ready()) throw std::runtime_error("runtime_restore_failed");
         admittedContexts_.clear();
     } catch (const std::exception& error) {
@@ -409,11 +419,11 @@ std::string RuntimeGenerations::structuredSuggestionImpl(const std::string& prom
         const auto decoded = suggestionAttempts(model_,prompt,input,budget,decode,trace,retries,stopping_,{},document);
         auto result = suggestionReply(trace,decoded.has_value(),retries,formatRetries);
         if (decoded) result["suggestion"] = *decoded;
-        if (!model_.setupRequired()) { model_.useContext(active->defaultPrompt());ready_ = !setupBlocked() && model_.ready(); }
+        if (!model_.setupRequired()) { model_.useContext(idlePrompt(*active, model_));ready_ = !setupBlocked() && model_.ready(); }
         return result.dump();
     } catch (...) {
         const auto error = std::current_exception();
-        if (!model_.setupRequired()) try { model_.useContext(active->defaultPrompt()); } catch (...) {}
+        if (!model_.setupRequired()) try { model_.useContext(idlePrompt(*active, model_)); } catch (...) {}
         ready_ = !setupBlocked() && model_.ready();std::rethrow_exception(error);
     }
 }
@@ -477,11 +487,11 @@ std::string RuntimeGenerations::Request::classifyOperationalQuestion(std::string
             timings->generationMs = metrics.value("generation_ms", 0.0);
             timings->outputTokens = metrics.value("output_tokens", 0);
         }
-        owner_.model_.prepareCommandContext(generation_->defaultPrompt());
+        owner_.model_.prepareCommandContext(idlePrompt(*generation_, owner_.model_));
         owner_.ready_ = !owner_.setupBlocked() && owner_.model_.ready();
         return raw;
     } catch (...) {
-        try { owner_.model_.prepareCommandContext(generation_->defaultPrompt()); } catch (...) {}
+        try { owner_.model_.prepareCommandContext(idlePrompt(*generation_, owner_.model_)); } catch (...) {}
         owner_.ready_ = !owner_.setupBlocked() && owner_.model_.ready();
         return "null";
     }
