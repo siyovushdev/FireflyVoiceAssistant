@@ -18,7 +18,7 @@ Each consecutive pair of uppercase ASCII letters means ON then OFF for one devic
 
 ### JSON switch commands
 
-The cloud, other model protocols and catalogs above the local code table budget (13 devices, 512 bytes of device rows, 1024 bytes including group rows) keep the full request catalog. The model receives the original input and rows of [number, device name, room name, lighting category]. It returns a JSON array such as `[[1,1],[3,0]]` to turn on device 1 and turn off device 3. Empty arrays and null decline the request. Numbers are local to this catalog. Unknown indices, duplicate targets, extra fields, an incomplete group or a missing exception reject the entire response. Each accepted pair maps to a configured Boolean assignment. A request over the catalog budget fails closed. No fallback runs after a model refusal.
+The cloud, other model protocols and catalogs above the local code table budget (13 devices, 512 bytes of device rows, 1536 bytes including group rows) keep the full request catalog. The model receives the original input and rows of [number, device name, room name, lighting category]. It returns a JSON array such as `[[1,1],[3,0]]` to turn on device 1 and turn off device 3. Empty arrays and null decline the request. Numbers are local to this catalog. Unknown indices, duplicate targets, extra fields, an incomplete group or a missing exception reject the entire response. Each accepted pair maps to a configured Boolean assignment. A request over the catalog budget fails closed. No fallback runs after a model refusal.
 
 The following description covers the default mode with the switch off.
 

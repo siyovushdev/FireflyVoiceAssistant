@@ -96,8 +96,9 @@ void localPowerCommands(Json doc) {
     single("выключи торшер","D",lampOff);
     single("А вруби-ка вентилятор","E",GenericAction("action_on","ventilator",{}));
     single("А выруби-ка вентилятор","F",GenericAction("action_off","ventilator",{}));
-    check(warm.find("Весь свет ВКЛ=A,C ВЫКЛ=B,D") != std::string::npos &&
-          warm.find("Весь свет кроме \"Спальня\" ВКЛ=A ВЫКЛ=B") != std::string::npos,
+    check(warm.find("Включи весь свет = A,C") != std::string::npos &&
+          warm.find("Выключи весь свет = B,D") != std::string::npos &&
+          warm.find("Выключи везде кроме \"Спальня\" = B") != std::string::npos,
           "cached light groups included the fan or omitted an exception");
     single("погаси весь свет кроме спальни","B",off);
     check(run("выключи свет везде","B,D").groupActions == std::vector<GenericAction>{off,lampOff},
