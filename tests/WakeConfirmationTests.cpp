@@ -23,7 +23,7 @@ void recognition() {
     for (const auto* value : {"амина", "Афина!", "АМИНА, включи свет", "АфИна"})
         check(SttWakeConfirmation::matches(value), "Documented name/alias rejected");
     for (const auto* value : {"", "шум", "салют у нас", "в", "програл снеси меня", "витамина", "аминов", "аминар", "аминок", "мира", "Амила", "алина",
-                              "а мина", "а мина да", "её зовут Амина", "где сейчас Афина", "не амина"})
+                              "а мина", "а мина да", "а мина включи свет", "её зовут Амина", "где сейчас Афина", "не амина"})
         check(!SttWakeConfirmation::matches(value), "Unrelated text silently repaired into name");
     Recognizer recognizer; SttWakeConfirmation verifier(recognizer);
     std::vector<float> pcm(3*SampleRate); for (std::size_t i=0;i<pcm.size();++i) pcm[i]=float(i)/pcm.size();
@@ -52,6 +52,67 @@ void recognition() {
     for (auto bad : {std::vector<float>{},std::vector<float>(3*SampleRate+8*FrameSamples+1),std::vector<float>{1.1f},std::vector<float>{std::numeric_limits<float>::quiet_NaN()}})
         check(!verifier.confirm(bad).accepted,"Invalid PCM accepted");
     check(count==recognizer.inputs.size(), "Invalid PCM reached recognizer");
+}
+void splitName() {
+    constexpr int block = SampleRate / 100;
+    constexpr int history = SampleRate;
+    std::vector<float> pcm(history + 160 * block, 0.001f);
+    auto at = [&](int frame) { return pcm.begin() + history + frame * block; };
+    std::fill(at(40), at(90), .4f);
+    std::fill(at(115), at(150), .2f);
+    const auto original = pcm;
+    const auto checkRetry = [&](const char* first, RecognitionResult second, int frames, bool accepted) {
+        Recognizer recognizer;
+        recognizer.replies = {text(first), second};
+        const auto result = SttWakeConfirmation(recognizer).confirm(pcm);
+        check(result.accepted == accepted && result.attempts.size() == 2, "Wrong split-name decision");
+        check(result.attempts[0].text == first && result.attempts[1].text == second.text,
+              "Split-name transcript changed");
+        check(recognizer.inputs[0] == pcm && recognizer.inputs[1] == std::vector<float>(at(0), at(frames)),
+              "Unexpected PCM for split-name confirmation");
+        if (!second.success) check(result.reason == "stt_unavailable", "Failed retry did not close admission");
+    };
+    const auto split = "А, мина, включи свет";
+    checkRetry(split, text("Амина!"), 100, true);
+    for (const auto* other : {"а мина", "амина да", "Аминат", "Аминадаб", "Афина", ""})
+        checkRetry(split, text(other), 100, false);
+    checkRetry(split, RecognitionResult{}, 100, false);
+    check(pcm == original, "Retry modified the caller's recording");
+    checkRetry("а мина", text("а мина"), 160, false);
+    checkRetry("а минат включи", text("а мина"), 160, false);
+    checkRetry("она сказала а мина", text("а мина"), 160, false);
+    Recognizer mention;
+    mention.replies = {text("а мина где Амина")};
+    const auto rejected = SttWakeConfirmation(mention).confirm(pcm);
+    check(!rejected.accepted && rejected.reason == "name_mentioned" && mention.inputs.size() == 1,
+          "A later name must prevent cropping");
+
+    // Keep the following words for short pauses, even if another gap follows.
+    std::fill(at(111), at(115), .2f);
+    checkRetry(split, text("Амина"), 100, true);
+    std::fill(at(110), at(111), .2f);
+    checkRetry(split, text("а мина включи"), 160, false);
+    std::fill(at(109), at(110), .2f);
+    checkRetry("а мина когда мы", text("а мина когда мы"), 160, false);
+    std::fill(at(110), at(135), 0.f);
+    checkRetry(split, text("а мина да"), 160, false);
+
+    // A continuous word, insufficient pre-roll or only a click after the pause
+    // must not be used to manufacture a separate name.
+    std::fill(at(90), at(135), .2f);
+    checkRetry(split, text("а мина да"), 160, false);
+    pcm = original;
+    std::fill(at(0), at(40), .1f);
+    checkRetry(split, text("а мина"), 160, false);
+    pcm = original;
+    std::fill(at(116), at(160), 0.f);
+    checkRetry(split, text("а мина"), 160, false);
+    std::fill(pcm.begin(), pcm.end(), 0.f);
+    checkRetry(split, text(""), 160, false);
+    Recognizer shortInput;
+    shortInput.replies = {text(split)};
+    check(!SttWakeConfirmation(shortInput).confirm({at(0), at(160)}).accepted &&
+          shortInput.inputs.size() == 1, "Short history replayed as a new name");
 }
 struct Source : AudioSource {
     std::function<void(float*,int)> next;
@@ -131,6 +192,6 @@ void loop(const std::string& kind) {
 }
 }
 int main(){try{
-    recognition();for(const auto* kind:{"reject","exception","timeout","stop"})loop(kind);
+    recognition();splitName();for(const auto* kind:{"reject","exception","timeout","stop"})loop(kind);
     std::cout<<"Wake confirmation: names, noise, exact PCM/tail, errors, deadline, single slot, cancellation and next-command isolation passed\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

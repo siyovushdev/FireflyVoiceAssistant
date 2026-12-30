@@ -26,7 +26,11 @@ The model still uses 16 kHz audio, the existing frontend and a mean of at
 least 0.99 over seven scores. The two input paths, the STT model, the name
 rules and the command processor are unchanged. See [wake confirmation](wake-stt-confirmation.md).
 
-## Firefly replay
+## Firefly replay at the time of the model update
+
+These measurements used the confirmation logic at `011bb94`. See the
+[subsequent STT comparison](wake-stt-confirmation.md#firefly-comparison)
+for the results after changing the second recognition attempt.
 
 The benchmark ran on the RK3588S with the production detector, worker and
 speech recognizer. Each clip started a new session. The input, leading
