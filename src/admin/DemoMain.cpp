@@ -266,23 +266,26 @@ int main(int argc, char** argv) {
             });
         });
         std::thread services([&] {
+#if defined(FIREFLY_WITH_VOICE) && defined(__aarch64__) && defined(__linux__)
+            // RKLLM initialization can pin its caller to CPU 4. Read the original
+            // allowed CPUs before that happens, then apply them after model load.
+            cpu_set_t voiceCpus{};
+            if (voice && wakeConfig.enabled) {
+                cpu_set_t allowed;
+                if (::sched_getaffinity(0, sizeof(allowed), &allowed) == 0)
+                    for (int i = 4; i <= 7; ++i)
+                        if (CPU_ISSET(i, &allowed)) CPU_SET(i, &voiceCpus);
+            }
+#endif
             // RKLLM admission happens here (Apply), with Admin already listening.
             api.initializeRuntime();
 #ifdef FIREFLY_WITH_VOICE
             // CPU models survive device retries, but are released for Setup.
             const auto interrupted = [&] { return stopping != 0 || runtime.setupBlocked(); };
 #if defined(__aarch64__) && defined(__linux__)
-            // On RK3588(S), cores 4–7 are the Cortex-A76 cluster. Limit only
-            // this capture thread and its children, never the whole service.
-            if (voice && wakeConfig.enabled) {
-                cpu_set_t allowed;
-                if (::sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
-                    for (int i = 0; i < CPU_SETSIZE; ++i)
-                        if (i < 4 || i > 7) CPU_CLR(i, &allowed);
-                    if (CPU_COUNT(&allowed) == 4 && ::sched_setaffinity(0, sizeof(allowed), &allowed) != 0)
-                        std::cerr << "VOICE CPU affinity unavailable\n";
-                }
-            }
+            // Only the capture thread and its children use the RK3588(S) A76 cluster.
+            if (CPU_COUNT(&voiceCpus) == 4 && ::sched_setaffinity(0, sizeof(voiceCpus), &voiceCpus) != 0)
+                std::cerr << "VOICE CPU affinity unavailable\n";
 #endif
             if (voice) recovery.run({
                 [&] { return stopping != 0; },
