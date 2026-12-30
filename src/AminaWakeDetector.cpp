@@ -50,14 +50,20 @@ struct AminaWakeDetector::Impl {
         if (::send(socket, data, size, MSG_NOSIGNAL | MSG_DONTWAIT) != static_cast<ssize_t>(size))
             throw std::runtime_error("Wake worker write failed");
     }
+    using Frame = std::array<int16_t, FrameSamples>;
+    Frame frame{};
+    int filled = 0, phase = 1000;
+    double previous = 0;
+    void start(const WakeConfig& config, const std::string& python, const std::string& worker);
+    void reset();
+    bool infer(const Frame& input);
+    bool slower(const Frame& input);
 };
-AminaWakeDetector::AminaWakeDetector(const WakeConfig& config, const std::string& python,
-                                   const std::string& worker) : impl_(std::make_unique<Impl>()) {
-    config.validate();
+void AminaWakeDetector::Impl::start(const WakeConfig& config, const std::string& python, const std::string& worker) {
     int sockets[2];
     if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0)
         throw std::runtime_error("Cannot create wake IPC");
-    impl_->socket = sockets[0];
+    socket = sockets[0];
     posix_spawn_file_actions_t actions;
     int rc = posix_spawn_file_actions_init(&actions);
     if (rc != 0) { ::close(sockets[1]); throw std::runtime_error("Cannot initialize wake spawn"); }
@@ -70,30 +76,77 @@ AminaWakeDetector::AminaWakeDetector(const WakeConfig& config, const std::string
         const_cast<char*>("--model"), const_cast<char*>(config.modelPath.c_str()),
         const_cast<char*>("--cutoff"), const_cast<char*>(cutoff.c_str()),
         const_cast<char*>("--window"), const_cast<char*>(window.c_str()), nullptr};
-    if (!rc) rc = ::posix_spawnp(&impl_->child, python.c_str(), &actions, nullptr, argv.data(), environ);
+    if (!rc) rc = ::posix_spawnp(&child, python.c_str(), &actions, nullptr, argv.data(), environ);
     posix_spawn_file_actions_destroy(&actions);
     ::close(sockets[1]);
     if (rc != 0) throw std::runtime_error("Cannot spawn wake worker");
-    if (impl_->reply(10000) != 'R') throw std::runtime_error("Invalid wake worker startup");
+    if (reply(10000) != 'R') throw std::runtime_error("Invalid wake worker startup");
+}
+AminaWakeDetector::AminaWakeDetector(const WakeConfig& config, const std::string& python,
+                                     const std::string& worker, bool sttConfirmation)
+    : primary_(std::make_unique<Impl>()) {
+    config.validate();
+    primary_->start(config, python, worker);
+    if (sttConfirmation) {
+        slower_ = std::make_unique<Impl>();
+        slower_->start(config, python, worker);
+    }
 }
 AminaWakeDetector::~AminaWakeDetector() = default;
+void AminaWakeDetector::Impl::reset() {
+    const char request = 'R';
+    send(&request, 1);
+    if (reply(1000) != 'R') throw std::runtime_error("Invalid wake reset response");
+    filled = 0;
+    previous = 0;
+    phase = 1000;
+}
 void AminaWakeDetector::reset() {
-    const char request = 'R'; impl_->send(&request, 1);
-    if (impl_->reply(1000) != 'R') throw std::runtime_error("Invalid wake reset response");
+    primary_->reset();
+    if (slower_) slower_->reset();
+}
+bool AminaWakeDetector::Impl::infer(const Frame& input) {
+    std::array<unsigned char, 1 + FrameSamples * 2> request{};
+    request[0] = 'A';
+    for (int i = 0; i < FrameSamples; ++i) {
+        const auto bits = static_cast<uint16_t>(input[i]);
+        request[1 + 2 * i] = bits & 255; request[2 + 2 * i] = bits >> 8;
+    }
+    send(request.data(), request.size());
+    const char result = reply(500);
+    if (result != 'W' && result != 'N') throw std::runtime_error("Invalid wake inference response");
+    return result == 'W';
+}
+bool AminaWakeDetector::Impl::slower(const Frame& input) {
+    // Soft-limit peaks in the alternate stream before linear interpolation.
+    // Fractional position (thousandths of a sample) persists across blocks.
+    // Starting at 1000 lets the first sample seed previous without padding.
+    constexpr double Limit = 10000.0; // About -10 dBFS for signed 16-bit PCM
+    constexpr int Step = 880;
+    for (int sample : input) {
+        const double current = Limit * std::tanh(sample / Limit);
+        while (phase < 1000) {
+            const double mixed = previous * (1000 - phase) + current * phase;
+            frame[filled++] = static_cast<int16_t>(std::nearbyint(mixed / 1000.0));
+            phase += Step;
+            if (filled == FrameSamples) {
+                filled = 0;
+                if (infer(frame)) return true;
+            }
+        }
+        phase -= 1000;
+        previous = current;
+    }
+    return false;
 }
 bool AminaWakeDetector::accept(const float* samples, int count) {
     if (count != FrameSamples) throw std::invalid_argument("Wake requires 512 PCM samples");
-    std::array<unsigned char, 1 + FrameSamples * 2> request{};
-    request[0] = 'A';
+    Impl::Frame input;
     for (int i = 0; i < count; ++i) {
         if (!std::isfinite(samples[i])) throw std::invalid_argument("Non-finite wake PCM");
-        const auto pcm = static_cast<int16_t>(std::clamp(samples[i] * 32768.0f, -32768.0f, 32767.0f));
-        const auto bits = static_cast<uint16_t>(pcm);
-        request[1 + 2 * i] = bits & 255; request[2 + 2 * i] = bits >> 8;
+        input[i] = static_cast<int16_t>(std::clamp(samples[i] * 32768.0f, -32768.0f, 32767.0f));
     }
-    impl_->send(request.data(), request.size());
-    const char reply = impl_->reply(500);
-    if (reply != 'W' && reply != 'N') throw std::runtime_error("Invalid wake inference response");
-    return reply == 'W';
+    // A hit ends this listening session. Both streams reset before rearming.
+    return primary_->infer(input) || (slower_ && slower_->slower(input));
 }
 }

@@ -1,13 +1,19 @@
 # Optional STT confirmation before the wake beep
 
-This is an opt-in experiment for the after-beep input mode, not a new wake
-model or command parser. The current Amina/Amila model, MicroFrontend, cutoff
-0.99 and seven-score mean remain unchanged.
+With `--wake-stt-confirmation true`, both after-beep and inline input require
+keyword spotting (KWS) followed by speech recognition (STT) before admission.
+The flag defaults to false and requires wake detection and acknowledgement.
+The Web Admin inline input switch does not turn confirmation on or off.
 
-Start a reviewed appliance build with `--wake-stt-confirmation true` and
-`--wake-command-mode after-beep`. The default is `false`; disabling the flag
-restores the existing wake path. Auto/inline mode and disabled KWS cannot be
-combined with confirmation. This flag is not a Web Admin/ConfigStore setting.
+With confirmation enabled, two independent instances of the pinned Amina
+worker listen to the same capture. One receives the original audio. The
+other soft-limits peaks with a tanh curve at about −10 dBFS and
+uses linear interpolation at 0.88× speed. This reduces sensitivity to how
+the word falls across frame boundaries. The fractional position and 512-sample
+block carry over between reads. Either worker can propose one candidate. Both
+reset before rearming. Each uses the existing model, MicroFrontend, 0.99
+cutoff and seven-score mean. Disabling confirmation leaves only the original
+worker. Resampled audio never reaches STT, VAD or command processing.
 
 On a KWS candidate, the existing single capture owner retains up to three
 seconds of its ASR-channel PCM, then collects 256 ms of real audio to finish
@@ -17,12 +23,17 @@ configuration, while capture keeps draining. If the whole context lacks the
 name, the same recognizer makes at most one additional decode of the final
 1.6 seconds. Models are not reloaded and no second capture process starts.
 
-Only whole words `амина`, the owner-accepted STT alias `афина`, or the separate
-tokens `а мина` confirm a candidate, with Russian case folding. There is no
-fuzzy spelling repair, arbitrary substring match, or acceptance of any
-nonempty transcript. This text is never passed to Qwen, CommandEngine,
-SafetyGate, history, MQTT/HTTP executors or the reply/TTS path. A confirmed
-candidate only allows the usual beep, drain and new command capture.
+Confirmation requires the first word to be `амина` or the previously
+accepted STT alias `афина`, with Russian case folding. A mention later in
+the transcript, such as «её зовут Амина», is rejected without cropping away
+its context. Split tokens `а мина` alone no longer qualify. A second decode
+can still recover a whole name. Homophones can produce identical transcripts,
+so even both stages together cannot exclude every false wake.
+
+The confirmation transcript is never passed to Qwen, CommandEngine,
+SafetyGate, history, MQTT/HTTP executors or TTS. After admission the
+[voice input policy](voice-input-modes.md) determines whether to acknowledge
+and wait or process the full inline recording.
 
 No beep or command admission occurs after rejection, STT error, cancellation
 or the two-second admission deadline (including the 256 ms tail). One STT
@@ -42,7 +53,7 @@ and cancellation checks. `WAKE_CONFIRMATION_TIMEOUT` means no late beep.
 Raw audio is kept in bounded RAM only by this feature. Existing separately
 enabled wake-debug recording is unchanged. Logs can contain nearby speech.
 
-## Recorded development checks
+## Recorded development checks before the two-stream revision
 
 On the previously exposed 53 positive KWS candidates with an available real
 256 ms tail, the real C++ `SherpaRecognizer` and `SttWakeConfirmation` confirmed

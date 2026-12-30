@@ -323,7 +323,7 @@ int main(int argc, char** argv) {
                     std::unique_ptr<firefly::voice::AminaWakeDetector> wake;
                     if (wakeConfig.enabled)
                         wake = std::make_unique<firefly::voice::AminaWakeDetector>(wakeConfig, wakePython,
-                            (wakeData / "amina_worker.py").string());
+                            (wakeData / "amina_worker.py").string(), wakeSttConfirmation);
                     if (interrupted()) return;
                     // Preserve wake-before-capture order: ALSA starts immediately,
                     // so loading a worker afterwards could overrun its short buffer.

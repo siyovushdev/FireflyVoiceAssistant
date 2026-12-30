@@ -20,9 +20,10 @@ struct Recognizer : SpeechRecognizer {
 };
 RecognitionResult text(const char* value) { RecognitionResult r; r.success=true; r.text=value; return r; }
 void recognition() {
-    for (const auto* value : {"амина", "Афина!", "а мина", "АМИНА, включи свет", "АфИна"})
+    for (const auto* value : {"амина", "Афина!", "АМИНА, включи свет", "АфИна"})
         check(SttWakeConfirmation::matches(value), "Documented name/alias rejected");
-    for (const auto* value : {"", "шум", "салют у нас", "в", "програл снеси меня", "витамина", "аминов", "аминар", "аминок", "мира", "Амила", "алина"})
+    for (const auto* value : {"", "шум", "салют у нас", "в", "програл снеси меня", "витамина", "аминов", "аминар", "аминок", "мира", "Амила", "алина",
+                              "а мина", "а мина да", "её зовут Амина", "где сейчас Афина", "не амина"})
         check(!SttWakeConfirmation::matches(value), "Unrelated text silently repaired into name");
     Recognizer recognizer; SttWakeConfirmation verifier(recognizer);
     std::vector<float> pcm(3*SampleRate); for (std::size_t i=0;i<pcm.size();++i) pcm[i]=float(i)/pcm.size();
@@ -32,6 +33,15 @@ void recognition() {
     check(recognizer.inputs[0]==pcm && recognizer.inputs[1]==std::vector<float>(pcm.end()-25600,pcm.end()), "Wake PCM altered or tail wrong");
     recognizer.inputs.clear();recognizer.replies={text("афина включи свет")};r=verifier.confirm(pcm);
     check(r.accepted && recognizer.inputs.size()==1, "Confirmed name unnecessarily decoded twice");
+    recognizer.inputs.clear();recognizer.replies={text("её зовут Амина"),text("амина")};
+    r=verifier.confirm(pcm);
+    check(!r.accepted && r.reason=="name_mentioned" && r.attempts.size()==1, "Tail dropped context of a mention");
+    recognizer.inputs.clear();recognizer.replies={text("а минат"),text("а мина то")};
+    r=verifier.confirm(pcm);
+    check(!r.accepted && r.attempts.size()==2, "Split words falsely confirmed a similar name");
+    recognizer.inputs.clear();recognizer.replies={text("а мина"),text("амина включи")};
+    r=verifier.confirm(pcm);
+    check(r.accepted && r.attempts.size()==2, "An exact name in the tail was not recovered");
     recognizer.inputs.clear();recognizer.replies={text("салют у нас"),text("смотри")};r=verifier.confirm(pcm);
     check(!r.accepted && r.reason=="name_not_found", "Noise reached admission");
     recognizer.inputs.clear();recognizer.replies={RecognitionResult{}};r=verifier.confirm(pcm);

@@ -82,16 +82,16 @@ int AlsaAudioSource::read(float* samples, int count) {
     return count;
 }
 struct AminaWakeDetector::Impl { bool detected = false; };
-AminaWakeDetector::AminaWakeDetector(const WakeConfig&, const std::string&, const std::string&)
-    : impl_(std::make_unique<Impl>()) {
+AminaWakeDetector::AminaWakeDetector(const WakeConfig&, const std::string&, const std::string&, bool)
+    : primary_(std::make_unique<Impl>()) {
     if (captureOwners) throw std::logic_error("Wake initialization while capture is already running");
     if (mode() == "wake-failure") throw std::runtime_error("fixture wake worker failed");
     std::cerr << "FIXTURE wake created\n";
 }
 AminaWakeDetector::~AminaWakeDetector() { std::cerr << "FIXTURE wake destroyed\n"; }
 bool AminaWakeDetector::accept(const float*, int) {
-    if (mode().rfind("ack-", 0) == 0 && !impl_->detected) {
-        impl_->detected = true;
+    if (mode().rfind("ack-", 0) == 0 && !primary_->detected) {
+        primary_->detected = true;
         return true;
     }
     return false;
