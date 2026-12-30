@@ -96,6 +96,12 @@ void localPowerCommands(Json doc) {
     single("выключи торшер","D",lampOff);
     single("А вруби-ка вентилятор","E",GenericAction("action_on","ventilator",{}));
     single("А выруби-ка вентилятор","F",GenericAction("action_off","ventilator",{}));
+    check(warm.find("Весь свет ВКЛ=A,C ВЫКЛ=B,D") != std::string::npos &&
+          warm.find("Весь свет кроме \"Спальня\" ВКЛ=A ВЫКЛ=B") != std::string::npos,
+          "cached light groups included the fan or omitted an exception");
+    single("погаси весь свет кроме спальни","B",off);
+    check(run("выключи свет везде","B,D").groupActions == std::vector<GenericAction>{off,lampOff},
+          "incomplete lighting plan");
     const auto preview = run(both,"A,D");
     check(preview.groupActions == std::vector<GenericAction>{on,lampOff} &&
           preview.groupExecutions.empty() && runtime.history().empty(), "compact mixed group preview");
@@ -132,6 +138,28 @@ void localPowerCommands(Json doc) {
     single("выключи ночник","D",lampOff);
     check(std::holds_alternative<actions::Unsupported>(run("выключи торшер","D").command.action),
           "renamed device still reachable by removed alias");
+    doc["devices"][1]["name"] = "Ночник <левый>";
+    runtime.apply(admin_test::catalog(doc));
+    check(model.prompt.find("<левый>") == std::string::npos &&
+          model.prompt.find("\\u003cлевый>") != std::string::npos, "unescaped label in cached device data");
+
+    // A table that does not fit must use the entire original contract. Never
+    // silently omit the last device or reinterpret JSON as a letter code.
+    for (int i = 1; i <= 7; ++i) {
+        auto extra = doc["devices"][1];
+        extra["id"] = "wall_lamp_" + std::to_string(i);
+        extra["name"] = "Настенный светильник " + std::to_string(i);
+        extra["spoken_aliases"] = Json::array({extra["name"]});
+        doc["devices"].push_back(extra);
+    }
+    runtime.apply(admin_test::catalog(doc));
+    model.raw = "[[1,1]]";
+    const auto full = runtime.process(simple);
+    check(full.command.llmTimings.invoked && full.command.action == actions::CandidateResult(on) &&
+          Json::parse(model.contract).at("devices").size() == doc["devices"].size(), "incomplete large catalog");
+    model.raw = "A";
+    check(std::holds_alternative<actions::Unsupported>(runtime.process(simple).command.action),
+          "compact code accepted after switching protocol");
 }
 
 void aiFirstCommands(const Json& doc) {

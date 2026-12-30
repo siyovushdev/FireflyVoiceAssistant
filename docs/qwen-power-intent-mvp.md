@@ -6,7 +6,19 @@ candidate and an owner-controlled target/ESP32 check before installation.
 
 ## Optional AI command mode
 
-With `ai_first` enabled in [AI settings](cloud-models.md), voice and text power requests use `power_plan` even for familiar phrases. The model receives the original input and rows of [number, device name, room name, lighting category]. It returns a JSON array such as `[[1,1],[3,0]]` to turn on device 1 and turn off device 3. Empty arrays and null decline the request. Numbers are local to this catalog. Unknown indices, duplicate targets, extra fields, an incomplete group or a missing exception reject the entire response. Each accepted pair maps to a configured Boolean assignment. A request over the catalog budget fails closed. No fallback runs after a model refusal.
+With `ai_first` enabled in [AI settings](cloud-models.md), voice and text power requests use `power_plan` even for familiar phrases. Every call passes the original text to the selected model. Firefly caches the catalog only. It never reuses a previous model answer.
+
+### Local switch commands
+
+In StableCompact mode the active generation prepares a system prompt with device names, rooms, lighting categories and two action codes per device. It contains no transport addresses or credentials. RKLLM keeps this prompt in its system context. A request still uses the escaped text envelope with an empty schema. Applying a changed catalog replaces the prompt and the mapping together. Returning from AI Setup or an operational question restores the command prompt.
+
+The prompt lists the lighting codes for all rooms and for each single-room exclusion. Qwen must still return every action in its proposed group. The verifier checks the complete set against the original phrase.
+
+Each consecutive pair of uppercase ASCII letters means ON then OFF for one device. For example, `A` switches on device 1, `D` switches off device 2 and `A,D` requests both. The letters have meaning only inside this generation. `null` declines the request. The decoder waits for the complete response, rejects malformed sequences and duplicates, and checks all choices against the original text before any dispatch. There is no second inference to repair a reply.
+
+### JSON switch commands
+
+The cloud, other model protocols and catalogs above the local code table budget (13 devices, 512 bytes of device rows, 1024 bytes including group rows) keep the full request catalog. The model receives the original input and rows of [number, device name, room name, lighting category]. It returns a JSON array such as `[[1,1],[3,0]]` to turn on device 1 and turn off device 3. Empty arrays and null decline the request. Numbers are local to this catalog. Unknown indices, duplicate targets, extra fields, an incomplete group or a missing exception reject the entire response. Each accepted pair maps to a configured Boolean assignment. A request over the catalog budget fails closed. No fallback runs after a model refusal.
 
 The following description covers the default mode with the switch off.
 
