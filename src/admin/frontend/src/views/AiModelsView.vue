@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { onBeforeRouteLeave } from 'vue-router';
-import { createAiModels, providers, type Profile, type Provider } from '../stores/aiModels.js';
+import { createAiModels, providerGroups, providers, type Profile, type Provider } from '../stores/aiModels.js';
 import { session, setupBusy } from '../stores/setup.js';
 
 const roles = [
@@ -9,20 +9,19 @@ const roles = [
     { id: 'setup', title: 'AI Настройка', description: 'Подготовка черновика и подсказки для настройки дома.' },
 ] as const;
 const models = createAiModels();
-const { saved, choice, consent, dirty, cloud, pending, stale, success, error } = models;
+const { saved, choice, consent, dirty, cloud, gateways, pending, stale, success, error } = models;
 const feedback = ref<HTMLElement>();
 watch([error, success], () => feedback.value?.scrollIntoView({ block: 'nearest' }), { flush: 'post' });
 const recipients = computed(() => roles.filter(role => choice[role.id] !== 'local'));
-const viaRouter = computed(() => saved.value?.profiles.some(p =>
-    p.provider === 'openrouter' && (p.id === choice.commands || p.id === choice.setup)));
 const setupActive = computed(() => session.value?.active || setupBusy.value);
 const locked = computed(() => !!pending.value || stale.value || setupActive.value || !saved.value?.enabled);
 const provider = ref<Provider>('openai');
+const providerInfo = computed(() => providers[provider.value]);
 const model = ref('');
 const duplicate = computed(() => saved.value?.profiles.some(p =>
     p.provider === provider.value && p.model === model.value.trim()));
 const keyInput = ref<HTMLInputElement>();
-const label = (profile: Profile) => providers[profile.provider] + ' · ' + profile.model;
+const label = (profile: Profile) => providers[profile.provider].name + ' · ' + profile.model;
 function modelName(id: string) {
     const profile = saved.value?.profiles.find(p => p.id === id);
     return profile ? label(profile) : saved.value?.local_label;
@@ -99,9 +98,8 @@ onBeforeUnmount(() => {
                     </div>
                     <div v-if="cloud" class="notice">
                         <p v-for="role in recipients" :key="role.id"><strong>{{ role.title }}</strong> → {{ modelName(choice[role.id]) }}</p>
-                        <p>Firefly передаст в облако текст запросов и сведения о доме, включая названия, идентификаторы и параметры действий. Аудио останется на Firefly.
-                            <template v-if="viaRouter">OpenRouter передаст запрос поставщику модели.</template>
-                        </p>
+                        <p>Firefly передаст в облако текст запросов и сведения о доме, включая названия, идентификаторы и параметры действий. Аудио останется на Firefly.</p>
+                        <p v-for="gateway in gateways" :key="gateway">{{ gateway }} может передать запрос поставщику модели.</p>
                         <p>Для облака нужен интернет. Запросы могут быть платными. Не вводите в них пароли и ключи.</p>
                         <label v-if="dirty" class="check">
                             <input v-model="consent" type="checkbox">
@@ -137,20 +135,28 @@ onBeforeUnmount(() => {
                     <form v-if="saved.profiles.length < 16" autocomplete="off" @submit.prevent="addProfile">
                         <h3>Добавить модель</h3>
                         <div class="profile-fields">
-                            <label>Провайдер
-                                <select v-model="provider" @change="switchProvider">
-                                    <option v-for="(name, id) in providers" :key="id" :value="id">{{ name }}</option>
+                            <label>Провайдер ({{ Object.keys(providers).length }})
+                                <select v-model="provider" :title="providerInfo.name" @change="switchProvider">
+                                    <optgroup v-for="group in providerGroups" :key="group.label" :label="group.label">
+                                        <option v-for="id in group.ids" :key="id" :value="id">{{ providers[id].name }}</option>
+                                    </optgroup>
                                 </select>
                             </label>
                             <label>ID модели
                                 <input v-model="model" required maxlength="160" autocomplete="off" spellcheck="false"
-                                    :placeholder="provider === 'openai' ? 'ID из каталога OpenAI' : 'автор/модель'">
+                                    :placeholder="providerInfo.example" :title="providerInfo.example"
+                                    :list="provider === 'yandex' ? undefined : 'ai-example'">
+                                <datalist id="ai-example"><option :value="providerInfo.example" /></datalist>
                             </label>
-                            <label>API-ключ {{ providers[provider] }}
+                            <label>{{ providerInfo.keyLabel ?? 'API-ключ' }} {{ providerInfo.name }}
                                 <input ref="keyInput" type="password" required minlength="8" maxlength="512"
                                     autocomplete="new-password" spellcheck="false" placeholder="Вставьте ключ">
                             </label>
                         </div>
+                        <p v-if="providerInfo.hint || providerInfo.gateway" class="notice" role="status">
+                            {{ providerInfo.hint }}
+                            <template v-if="providerInfo.gateway">{{ providerInfo.name }} может передать запрос поставщику модели.</template>
+                        </p>
                         <p class="muted">Ключ хранится на Firefly в файле с ограниченным доступом, без шифрования. После отправки поле очищается.</p>
                         <p v-if="duplicate" class="notice" role="status">Эта модель уже есть в списке. Чтобы заменить ключ, сначала удалите её.</p>
                         <button type="submit" :disabled="duplicate">{{ pending === 'add' ? 'Проверяем…' : 'Проверить и добавить' }}</button>
@@ -185,7 +191,11 @@ header h2, h3 { font-size: 17px; margin: 0; }
 .profile-name { flex: 1 1 232px; min-width: 0; }
 .profile-name small { display: block; }
 form { border-top: 1px solid var(--line); padding-top: 18px; }
-.profile-fields { grid-template-columns: 1fr 1.5fr 1.5fr; }
+.profile-fields { grid-template-columns: 1.15fr 1.35fr 1fr; align-items: end; }
+@media (max-width: 1270px) {
+    .profile-fields { grid-template-columns: 1fr 1fr; row-gap: 0; }
+    .profile-fields label:first-child { grid-column: 1 / -1; }
+}
 @media (max-width: 930px) {
     .profile-fields { grid-template-columns: minmax(0, 1fr); gap: 0; }
     .profile-fields label { margin-bottom: 4px; }

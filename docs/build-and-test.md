@@ -38,7 +38,7 @@ env -u FIREFLY_OWNER_ACCEPTED -u DISPLAY ctest --test-dir build/host-cloud \
   -R '^(CloudChat|CloudModelSelection|SetupDocument|SetupSourceContract)$' --output-on-failure
 ```
 
-`CloudChat` redirects libcurl to an isolated loopback HTTPS fixture. `CloudModelSelection` uses temporary stores and synthetic model replies for all four local/cloud combinations. These checks require no real API key. The integrated `firefly-demo` also needs [a private directory and startup flag](cloud-models.md#подготовка-firefly). The standalone `firefly-admin` editor shows local mode only.
+`CloudChat` verifies each fixed endpoint with an isolated loopback HTTPS fixture, including Yandex project headers, GigaChat OAuth and rejection of invalid credentials and responses. `CloudModelSelection` uses temporary stores and synthetic model replies for all four local/cloud combinations. These checks require no real API key. The integrated `firefly-demo` also needs [a private directory and startup flag](cloud-models.md#подготовка-firefly). The standalone `firefly-admin` editor shows local mode only.
 
 ## Host tests with MQTT
 

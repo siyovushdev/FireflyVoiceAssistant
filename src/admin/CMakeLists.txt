@@ -63,7 +63,7 @@ target_link_libraries(firefly_admin_core PUBLIC firefly_core firefly_execution f
 target_include_directories(firefly_admin_core SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
 target_include_directories(firefly_admin_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_options(firefly_admin_core PRIVATE -Wall -Wextra -Wpedantic)
-option(FIREFLY_ENABLE_CLOUD "Enable opt-in OpenAI and OpenRouter profiles for firefly-demo" OFF)
+option(FIREFLY_ENABLE_CLOUD "Enable opt-in cloud model profiles for firefly-demo" OFF)
 if(FIREFLY_ENABLE_CLOUD)
     find_package(CURL REQUIRED)
     target_sources(firefly_admin_core PRIVATE CloudChat.cpp SelectableModel.cpp)

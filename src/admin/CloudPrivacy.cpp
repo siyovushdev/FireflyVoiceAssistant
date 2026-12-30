@@ -10,7 +10,8 @@ void validateCloudInput(std::string_view text) {
     // and entity names still require the owner's consent before leaving the board.
     static const std::regex privateData(
         R"(парол|логин|токен|секрет|ключ(?:а|ом|и)?\s+(?:доступа|api|апи)|(?:api|апи)[ _-]*(?:key|ключ)|)"
-        R"(password|passwd|secret|token|username|login|credentials?|bearer\s+|sk-[a-z0-9_-]{8,}|)"
+        R"(password|passwd|secret|token|username|login|credentials?|bearer\s+|)"
+        R"((?:sk-|gsk_|xai-|pza_|aiza|bce-v3/altak-)[a-z0-9_-]{8,}|)"
         R"(mqtt|modbus|https?|://|www\.|@|/dev/|rs[- ]?485|брокер|топик|хост|адрес|)"
         R"(\b(ipv?[46]?|host|port|broker|topic|tcp|udp|ssid|wi-?fi|url|localhost|payload)\b|)"
         R"((?:порт|портом|порту)\s*[:=]?\s*[0-9]|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|)"

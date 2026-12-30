@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAiModels } from '../.test-build/stores/aiModels.js';
+import { createAiModels, providerGroups, providers } from '../.test-build/stores/aiModels.js';
 import { setupAuth } from '../.test-build/api/setup.js';
 
 const one = { id: 'a', provider: 'openai', model: 'example-model' };
@@ -26,6 +26,66 @@ function fixture(t, respond) {
     });
     return { calls, ui: createAiModels() };
 }
+
+test('the provider picker groups every supported ID once and distinguishes regional keys', () => {
+    assert.deepEqual(Object.fromEntries(providerGroups.map(g => [g.label, g.ids])), {
+        Международные: ['openai', 'openrouter', 'anthropic', 'gemini', 'xai', 'mistral', 'groq', 'together', 'cohere', 'cerebras', 'fireworks'],
+        Китай: ['deepseek', 'qwen', 'qwen-cn', 'kimi', 'zai', 'minimax', 'siliconflow', 'mimo', 'tencent', 'doubao', 'baidu'],
+        Россия: ['yandex', 'gigachat', 'cloudru', 'timeweb', 'polza'],
+    });
+    assert.equal(new Set(Object.values(providers).map(p => p.name)).size, 27);
+    for (const provider of Object.values(providers)) assert.match(provider.example, /^\S{1,160}$/);
+    assert.match(providers.qwen.name, /Сингапур/);
+    assert.match(providers['qwen-cn'].name, /Пекин/);
+    assert.match(providers.yandex.example, /^gpt:\/\/<каталог>\//);
+    assert.match(providers.yandex.hint, /сервисного аккаунта/);
+    assert.match(providers.gigachat.hint, /без префикса Basic.*Минцифры/);
+});
+
+test('each provider keeps its exact model ID and key only in the add request', async t => {
+    const { ui, calls } = fixture(t, body => {
+        if (!body) return { ...initial, profiles: [] };
+        return { ...initial, version: body.version + 1, profiles: [
+            { id: 'a', provider: body.provider, model: body.model, api_key: body.api_key },
+        ] };
+    });
+    await ui.load();
+    for (const [provider, info] of Object.entries(providers)) {
+        const model = info.example.replace('<каталог>', 'folder-id');
+        const key = 'test-key-for-' + provider;
+        const version = ui.saved.value.version;
+        assert.equal(await ui.add(provider, model, key), true);
+        assert.deepEqual(calls.at(-1), { action: 'add', version, provider, model, api_key: key });
+        assert.deepEqual(ui.saved.value.profiles, [{ id: 'a', provider, model }]);
+        assert.equal(ui.cloud.value, false);
+    }
+});
+
+test('gateway warnings follow the current choices and consent resets even within one gateway', async t => {
+    const { ui } = fixture(t, () => ({ ...initial, profiles: [
+        one, two, { id: 'c', provider: 'timeweb', model: 'openai/one' },
+        { id: 'd', provider: 'polza', model: 'openai/two' }, { ...two, id: 'e', model: 'org/third' },
+    ] }));
+    await ui.load();
+    ui.select('a', 'local');
+    assert.deepEqual(ui.gateways.value, []);
+    ui.select('b', 'b');
+    ui.consent.value = true;
+    ui.choice.setup = 'e';
+    assert.equal(ui.consent.value, false);
+    assert.deepEqual(ui.gateways.value, ['OpenRouter']);
+    ui.select('c', 'd');
+    assert.deepEqual(ui.gateways.value, ['Timeweb AI Gateway', 'Polza AI']);
+    ui.select('local', 'local');
+    assert.deepEqual(ui.gateways.value, []);
+});
+
+test('unrecognised providers are rejected when reading saved profiles', async t => {
+    const { ui } = fixture(t, () => ({ ...initial, profiles: [{ ...one, provider: 'constructor' }] }));
+    assert.equal(await ui.load(), false);
+    assert.equal(ui.stale.value, true);
+    assert.equal(ui.saved.value, undefined);
+});
 
 test('commands and setup are independent, with fresh consent on each cloud selection', async t => {
     let current = initial;

@@ -6,7 +6,7 @@ Start with the [architecture](docs/architecture.md), [build and isolated tests](
 
 ## Current source
 
-[Настройки ИИ](docs/cloud-models.md) lets you choose a model independently for commands and AI Setup. Both start on Firefly. Optional OpenAI and OpenRouter profiles require a [cloud-enabled build](docs/build-and-test.md#optional-cloud-models) and a private settings directory.
+[Настройки ИИ](docs/cloud-models.md) lets you choose a model independently for commands and AI Setup. Both start on Firefly. Optional cloud profiles include OpenAI, Claude, Gemini, DeepSeek, Qwen, YandexGPT and GigaChat. They require a [cloud-enabled build](docs/build-and-test.md#optional-cloud-models) and a private settings directory.
 
 | Transport | Commands and independent state | Build |
 | --- | --- | --- |

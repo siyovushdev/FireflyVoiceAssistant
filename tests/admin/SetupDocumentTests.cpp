@@ -83,6 +83,8 @@ int main(int argc,char** argv) {
             };
             for (const std::string input : {"Добавь устройство по MQTT", "Создай HTTP запрос", "Адрес 192.168.11.44",
                      "Создай лампу 192.168.11.44", "Лампа по адресу fd00::1","Лампа hub.example.org", "Мой API_KEY=private",
+                     "Лампа gsk_synthetic", "Лампа AIzaTESTONLY123", "Лампа pza_synthetic",
+                     "Лампа xai-synthetic", "Лампа bce-v3/ALTAK-synthetic/fixture", "Лампа sk-ant-synthetic",
                      "Настрой Modbus порт 502", "Bearer private", "Задай токен private", "Укажи credentials_id iot_credentials"}) {
                 const auto blocked = message(input);
                 check(!blocked.at("ok").get<bool>() && blocked.at("errors").at(0).at("code") == "cloud_private_input",
