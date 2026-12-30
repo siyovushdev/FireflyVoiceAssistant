@@ -7,6 +7,7 @@
 #include <chrono>
 #include "firefly/admin/AdminDraft.h"
 #include "Json.h"
+#include "RelativeBrightness.h"
 #include "../Text.h"
 #include <algorithm>
 #include <iostream>
@@ -466,23 +467,20 @@ std::string RuntimeGenerations::Request::classifyOperationalQuestion(std::string
     const auto start = std::chrono::steady_clock::now();
     if (timings) timings->task = "operational_question";
     try {
-        owner_.model_.useContext(prompt);
-        if (timings) {
-            timings->contextMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-            timings->invoked = true;
-        }
-        const auto raw = owner_.model_.inferCommand(original, R"({"output":"one-element JSON array or null","choices":[[1],[2],[3],[4],[5]]})");
+        owner_.model_.prepareCommandContext(prompt);
+        if (timings) timings->contextMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        const auto raw = owner_.model_.invokeCommand(original, R"({"output":"one-element JSON array or null","choices":[[1],[2],[3],[4],[5]]})", timings);
         if (timings) {
             const auto metrics = Json::parse(owner_.model_.inferenceMetrics());
             timings->prefillMs = metrics.value("prefill_ms", 0.0);
             timings->generationMs = metrics.value("generation_ms", 0.0);
             timings->outputTokens = metrics.value("output_tokens", 0);
         }
-        owner_.model_.useContext(generation_->defaultPrompt());
+        owner_.model_.prepareCommandContext(generation_->defaultPrompt());
         owner_.ready_ = !owner_.setupBlocked() && owner_.model_.ready();
         return raw;
     } catch (...) {
-        try { owner_.model_.useContext(generation_->defaultPrompt()); } catch (...) {}
+        try { owner_.model_.prepareCommandContext(generation_->defaultPrompt()); } catch (...) {}
         owner_.ready_ = !owner_.setupBlocked() && owner_.model_.ready();
         return "null";
     }
@@ -503,6 +501,13 @@ GenerationResult RuntimeGenerations::Request::process(std::string_view input, ex
         std::string infer(std::string_view original) override {
             if (deterministicOnly_) throw config::ConfigError("deterministic_required", "/text", "Operational controls cannot use LLM fallback");
             const auto start = std::chrono::steady_clock::now();
+            const auto invoke = [&](const std::string& prompt, std::optional<std::string_view> contract = std::nullopt) {
+                model_.prepareCommandContext(prompt);
+                timings.contextMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - start).count();
+                auto raw = model_.invokeCommand(original, contract, &timings);
+                measure();
+                return raw;
+            };
             powerIntent_ = llm::powerIntentScope(generation_.domain, original);
             if (powerIntent_) {
                 timings.task = "power_intent";
@@ -510,29 +515,20 @@ GenerationResult RuntimeGenerations::Request::process(std::string_view input, ex
                     powerIntent_->onActionId : powerIntent_->offActionId, powerIntent_->targetId, {});
                 if (std::holds_alternative<actions::Unsupported>(SafetyGate::applyPowerIntent(original, check, generation_.domain)))
                     throw config::ConfigError("target_not_grounded", "/text", "Unresolved constraint in original power request");
-                model_.useContext(generation_.requestPrompt(original));
-                timings.contextMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - start).count();
-                timings.invoked = true;
-                auto raw = generation_.protocol == llm::CommandProtocol::StableCompact ?
-                    model_.inferCommand(original, powerIntent_->contract(generation_.domain)) : model_.infer(original);
-                measure(); return raw;
+                const auto prompt = generation_.requestPrompt(original);
+                if (generation_.protocol == llm::CommandProtocol::StableCompact)
+                    return invoke(prompt, powerIntent_->contract(generation_.domain));
+                return invoke(prompt);
             }
             timings.task = "arguments";
             if (generation_.protocol != llm::CommandProtocol::Structured)
                 selected_ = llm::selectAction(generation_.domain, original);
             if (generation_.protocol == llm::CommandProtocol::StableCompact && selected_ &&
                 llm::compactSupported(generation_.domain, *selected_)) {
-                model_.useContext(generation_.defaultPrompt());
-                timings.contextMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - start).count();
-                timings.invoked = true;
-                auto raw = model_.inferCommand(original, llm::compactContract(generation_.domain, *selected_));
-                measure(); return raw;
+                return invoke(generation_.defaultPrompt(), llm::compactContract(generation_.domain, *selected_));
             }
-            model_.useContext(selected_ && llm::compactSupported(generation_.domain, *selected_)
+            return invoke(selected_ && llm::compactSupported(generation_.domain, *selected_)
                 ? llm::compactContext(generation_.domain, *selected_) : generation_.requestPrompt(original));
-            timings.contextMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - start).count();
-            timings.invoked = true;
-            auto raw = model_.infer(original); measure(); return raw;
         }
         void measure() {
             const auto value = Json::parse(model_.inferenceMetrics());
@@ -555,8 +551,16 @@ GenerationResult RuntimeGenerations::Request::process(std::string_view input, ex
         std::optional<llm::PowerIntentScope> powerIntent_;
     } bound(owner_.model_, *generation, guard != nullptr);
     CommandEngine engine(bound, generation->parser, generation->domain, [&](std::string_view raw) { return bound.decode(raw); }, generation->languageIndex.get());
-    GenerationResult result{generation, engine.process(input), std::nullopt, {}};
-    result.command.llmTimings = bound.timings;
+    const bool aiFirst = !guard && owner_.model_.aiFirst();
+    GenerationResult result{generation, {}, std::nullopt, {}};
+    auto relative = guard ? std::nullopt : relativeBrightness(*generation, input, aiFirst ? &owner_.model_ : nullptr);
+    if (relative) {
+        result.command = std::move(*relative);
+        if (result.command.languageRoute == "BRIGHTNESS_REQUIRED") result.clarification = result.command.reason;
+    } else {
+        result.command = engine.process(input, aiFirst);
+        result.command.llmTimings = bound.timings;
+    }
     owner_.ready_ = !owner_.setupBlocked() && owner_.model_.ready();
     // A voice request admitted before Setup may finish STT after drain timed
     // out. Its lease protects resources, but must not authorize late hardware

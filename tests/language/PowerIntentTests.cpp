@@ -53,7 +53,9 @@ int main(int argc, char** argv) {
             "да свет на кухне включен", "да свет на кухне выключен",
             "да он включил свет", "да мы выключили свет",
             "пусть я включил свет", "пускай выключили свет",
-            "да включи я включил свет"};
+            "да включи я включил свет", "почини свет на кухне", "почините свет на кухне",
+            "можешь включить вечером свет на кухне?", "можешь включить красный свет на кухне?",
+            "можешь выключить сегодня свет на кухне?", "можешь починить свет на кухне?"};
         for (const auto protocol : {llm::CommandProtocol::Structured, llm::CommandProtocol::ScopedCompact, llm::CommandProtocol::StableCompact}) {
             Model adversarial; adversarial.protocol = protocol;
             admin::RuntimeGenerations guarded(adversarial); guarded.apply(catalog);
@@ -129,7 +131,8 @@ int main(int argc, char** argv) {
             model.raw = "[0]";
             check(std::holds_alternative<actions::Unsupported>(runtime.process("можешь включить свет пожалуйста").command.action),
                 "polite wording never authorizes reversing a known ON verb");
-            model.raw = "[1]";
+            check(std::holds_alternative<actions::Unsupported>(runtime.process("да будет свет на кухне").command.action),
+                "jussive request cannot be reversed");
             const auto scope = llm::powerIntentScope(runtime.current()->domain, "да будет свет на кухне");
             check(scope.has_value(), "novel intent scope exists");
             for (const auto* raw : {"0", "1", "[]", "[2]", "[01]", "[1,0]", "[true]", "[1.0]", "[1] [0]", "[1] extra", "{\"targetId\":\"other\"}", "```[1]```", ""}) {

@@ -102,7 +102,7 @@ test('commands and setup are independent, with fresh consent on each cloud selec
     assert.equal(calls.length, 1);
     ui.consent.value = true;
     await ui.save();
-    assert.deepEqual(calls.at(-1), { action: 'save', version: 3, commands: 'local', setup: 'b', consent: true });
+    assert.deepEqual(calls.at(-1), { action: 'save', version: 3, commands: 'local', setup: 'b', ai_first: false, consent: true });
     assert.equal(ui.dirty.value, false);
     assert.equal(ui.consent.value, false);
     ui.choice.commands = one.id;
@@ -111,16 +111,59 @@ test('commands and setup are independent, with fresh consent on each cloud selec
     assert.equal(ui.consent.value, false);
     ui.consent.value = true;
     await ui.save();
-    assert.deepEqual(calls.at(-1), { action: 'save', version: 4, commands: 'a', setup: 'local', consent: true });
+    assert.deepEqual(calls.at(-1), { action: 'save', version: 4, commands: 'a', setup: 'local', ai_first: false, consent: true });
     ui.select('a', 'b');
     ui.consent.value = true;
     await ui.save();
     const reloaded = createAiModels();
     await reloaded.load();
-    assert.deepEqual({ ...reloaded.choice }, { commands: 'a', setup: 'b' });
+    assert.deepEqual({ ...reloaded.choice }, { commands: 'a', setup: 'b', ai_first: false });
     reloaded.select('local', 'local');
     await reloaded.save();
-    assert.deepEqual(calls.at(-1), { action: 'save', version: 6, commands: 'local', setup: 'local', consent: false });
+    assert.deepEqual(calls.at(-1), { action: 'save', version: 6, commands: 'local', setup: 'local', ai_first: false, consent: false });
+});
+
+test('changing only command mode requires fresh cloud consent and survives a switch to local models', async t => {
+    let current = { ...initial, commands: one.id, ai_first: false };
+    const { ui, calls } = fixture(t, body => {
+        if (body) current = { ...current, commands: body.commands, setup: body.setup,
+            ai_first: body.ai_first, version: current.version + 1 };
+        return current;
+    });
+    await ui.load();
+    ui.consent.value = true;
+    ui.choice.ai_first = true;
+    assert.equal(ui.dirty.value, true);
+    assert.equal(ui.consent.value, false);
+    assert.equal(await ui.save(), false);
+    assert.equal(calls.length, 1);
+    ui.consent.value = true;
+    assert.equal(await ui.save(), true);
+    assert.deepEqual(calls.at(-1), { action: 'save', version: 3, commands: one.id, setup: 'local', ai_first: true, consent: true });
+    const reloaded = createAiModels();
+    await reloaded.load();
+    assert.equal(reloaded.choice.ai_first, true);
+    assert.equal(reloaded.dirty.value, false);
+    reloaded.select('local', 'local');
+    assert.equal(await reloaded.save(), true);
+    assert.deepEqual(calls.at(-1), { action: 'save', version: 4, commands: 'local', setup: 'local', ai_first: true, consent: false });
+    reloaded.choice.ai_first = false;
+    assert.equal(await reloaded.save(), true);
+    assert.equal(reloaded.saved.value.ai_first, false);
+});
+
+test('legacy settings use rules first and invalid or unconfirmed mode changes block further saves', async t => {
+    let response = initial;
+    const { ui } = fixture(t, () => response);
+    assert.equal(await ui.load(), true);
+    assert.equal(ui.choice.ai_first, false);
+    ui.choice.ai_first = true;
+    assert.equal(await ui.save(), false);
+    assert.equal(ui.stale.value, true);
+    assert.equal(ui.saved.value.ai_first, false);
+    response = { ...initial, ai_first: 'false' };
+    assert.equal(await ui.load(), false);
+    assert.equal(ui.stale.value, true);
 });
 
 test('one guarded profile request at a time, no key in state, no implicit save or session token', async t => {

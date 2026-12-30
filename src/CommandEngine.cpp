@@ -10,7 +10,7 @@ CommandEngine::CommandEngine(LlmEngine& llm, const DeterministicParser& parser, 
     if (index_ && index_->catalogHash() != domain_.snapshot()->contentHash())
         throw std::invalid_argument("LanguageIndex and DomainView must share one configuration snapshot");
 }
-CommandResult CommandEngine::process(std::string_view original) {
+CommandResult CommandEngine::process(std::string_view original, bool requireModel) {
     const auto start = std::chrono::steady_clock::now();
     CommandResult result;
     try {
@@ -21,7 +21,7 @@ CommandResult CommandEngine::process(std::string_view original) {
         } else {
             result.grounding = domain_.resolve(original);
             language::MatchResult indexed;
-            if(index_)indexed=index_->match(original);
+            if(index_ && !requireModel)indexed=index_->match(original);
             result.indexMatch=indexed;
             result.indexStatus=language::matchName(indexed.kind);
             if(indexed.kind==language::MatchKind::Ambiguous||indexed.kind==language::MatchKind::Invalid) {
@@ -30,8 +30,8 @@ CommandResult CommandEngine::process(std::string_view original) {
             }
             auto candidate = indexed.candidate;
             const bool hit=std::holds_alternative<actions::GenericAction>(candidate);
-            if(!hit)candidate=parser_.parse(original);
-            if (std::holds_alternative<actions::Unsupported>(candidate)) candidate = domain_.parseDeclared(original);
+            if(!requireModel && !hit)candidate=parser_.parse(original);
+            if (!requireModel && std::holds_alternative<actions::Unsupported>(candidate)) candidate = domain_.parseDeclared(original);
             result.path = std::holds_alternative<actions::GenericAction>(candidate) ? CommandPath::FastPath : CommandPath::LlmFallback;
             result.languageRoute = hit ? result.indexStatus : result.path==CommandPath::FastPath ? "LEGACY_FAST_PATH" : "LLM_FALLBACK";
             bool scopedPowerIntent = false;

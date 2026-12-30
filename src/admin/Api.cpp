@@ -377,7 +377,7 @@ HttpReply Api::handle(std::string_view method, std::string_view path, std::strin
             }
             if (method == "POST") throw ApiError(503, "ai_models_unavailable", "", "Облачные модели не подключены.");
             reply = {{"ok",true},{"enabled",false},{"local_label","Локальная модель Firefly"},
-                     {"commands","local"},{"setup","local"},{"profiles",Json::array()},{"version",0}};
+                     {"commands","local"},{"setup","local"},{"ai_first",false},{"profiles",Json::array()},{"version",0}};
             return {200, "application/json; charset=utf-8", reply.dump()};
         }
         if (path == "/api/voice/stop") {

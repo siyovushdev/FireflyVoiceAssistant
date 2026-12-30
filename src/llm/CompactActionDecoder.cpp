@@ -5,6 +5,11 @@
 #include <nlohmann/json.hpp>
 namespace firefly::llm {
 namespace {
+std::string_view trim(std::string_view value) {
+    const auto first = value.find_first_not_of(" \t\r\n");
+    if (first == value.npos) return {};
+    return value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
+}
 const config::ActionDefinition& definition(const runtime::DomainView& domain, const SelectedAction& selected) {
     const auto* target = domain.device(selected.targetId);
     const auto found = domain.snapshot()->actionIndex().find(selected.actionId);
@@ -16,6 +21,18 @@ const config::ActionDefinition& definition(const runtime::DomainView& domain, co
 [[noreturn]] void rejectGrounding(const char* code) {
     throw config::ConfigError(code, "/text", "Exactly one configured target and action are required");
 }
+}
+std::optional<std::int64_t> compactInteger(std::string_view raw) {
+    if (raw.size() > 64) return std::nullopt;
+    raw = trim(raw);
+    if (raw.size() < 3 || raw.front() != '[' || raw.back() != ']') return std::nullopt;
+    const auto digits = trim(raw.substr(1, raw.size() - 2));
+    if (digits.empty()) return std::nullopt;
+    std::int64_t value = 0;
+    const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+    if (parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size() ||
+        std::to_string(value) != digits) return std::nullopt;
+    return value;
 }
 SelectedAction selectAction(const runtime::DomainView& domain, std::string_view original) {
     const auto grounding = domain.resolve(original);
@@ -95,20 +112,17 @@ DecodedResult CompactActionDecoder::decode(std::string_view raw) const {
         return decoded;
     }
     if (raw.empty() || raw.size() > 64) return invalid();
-    const auto first = raw.find_first_not_of(" \t\r\n");
-    if (first == std::string_view::npos) return invalid();
-    raw = raw.substr(first, raw.find_last_not_of(" \t\r\n") - first + 1);
+    raw = trim(raw);
     if (raw == "null" || raw == "U") return {actions::Unsupported{}, DecodeStatus::Unsupported, {}};
     const auto& action = definition(domain_, selected_);
     actions::GenericAction::Arguments arguments;
-    if (action.parameters.empty()) { if (raw != "[]") return invalid(); }
-    else {
-        if (raw.size() < 3 || raw.front() != '[' || raw.back() != ']') return invalid();
-        raw = raw.substr(1, raw.size() - 2);
-        std::int64_t value = 0;
-        const auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), value);
-        if (parsed.ec != std::errc{} || parsed.ptr != raw.data() + raw.size() || std::to_string(value) != raw) return invalid();
-        arguments.emplace(action.parameters.front().id, actions::IntegerArgument(value));
+    if (action.parameters.empty()) {
+        if (raw.size() < 2 || raw.front() != '[' || raw.back() != ']' ||
+            !trim(raw.substr(1, raw.size() - 2)).empty()) return invalid();
+    } else {
+        const auto value = compactInteger(raw);
+        if (!value) return invalid();
+        arguments.emplace(action.parameters.front().id, actions::IntegerArgument(*value));
     }
     const actions::GenericAction candidate(selected_.actionId, selected_.targetId, std::move(arguments));
     const auto valid = domain_.validate(candidate);

@@ -14,10 +14,14 @@ public:
     int contextTokens() const override { return local_.contextTokens(); }
     bool ready() const override { return local_.ready(); }
     bool setupRequired() const override { return true; }
+    bool aiFirst() const override;
     bool cloudCommands() const override;
     bool cloudSetup() const override;
     std::string aiModels(std::string_view body) override;
     void useContext(const std::string& prompt) override;
+    void prepareCommandContext(const std::string& prompt) override;
+    std::string invokeCommand(std::string_view text, std::optional<std::string_view> contract,
+                              CommandTimings* timings) override;
     void enterSetup() override;
     void leaveSetup(const std::string& prompt) override;
     void useAdminContext(const std::string& prompt, int budget) override;

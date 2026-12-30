@@ -62,7 +62,7 @@ const body = () => js('document.body?.innerText ?? ""');
         for (const [text, route, action] of [
             ['вырубай свет на кухне', 'Qwen · определение намерения', 'Выключить'],
             ['включи свет на кухне', 'Правила · знакомая команда', 'Включить'],
-            ['не выключай свет на кухне', 'Отклонено до вызова Qwen', null]]) {
+            ['не выключай свет на кухне', 'Отклонено до вызова ИИ', null]]) {
             await js(`(() => { const t = document.querySelector('main textarea'); t.value = ${JSON.stringify(text)};
                 t.dispatchEvent(new Event('input', {bubbles:true})); })()`);
             await until(() => js(`[...document.querySelectorAll('main button')].some(b => b.textContent.trim() === 'Preview' && !b.disabled)`), 'Preview enabled');

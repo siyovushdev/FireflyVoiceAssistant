@@ -34,26 +34,44 @@ std::vector<std::string> locationGrammar(const Room& room) {
     const auto ends = [](const std::string& s, const std::string& tail) {
         return s.size() >= tail.size() && s.compare(s.size() - tail.size(), tail.size(), tail) == 0;
     };
-    // Only regular adjective paradigms. No stemming of arbitrary nouns, no
-    // spelling repair, no expansion of numbers or action words.
+    const auto russianWord = [](const std::string& word) {
+        std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> utf8;
+        const auto letters = utf8.from_bytes(word);
+        return letters.size() >= 3 && std::all_of(letters.begin(), letters.end(), [](char32_t c) {
+            return (c >= U'а' && c <= U'я') || c == U'ё';
+        });
+    };
+    // Regular adjective paradigms and complete compound room names only.
     for (const auto* atoms : {&room.mentions, &room.locations, &room.metadata.aliases}) for (const auto& atom : *atoms) {
         std::istringstream input(normalizeLanguageAtom(atom));
         std::vector<std::string> words; std::string word;
         while (input >> word) words.push_back(word);
         if (!words.empty() && (words.front() == "в" || words.front() == "во" || words.front() == "на")) words.erase(words.begin());
         const bool roomPhrase = words.size() == 2 && words[1] == "комната";
-        if (words.size() != 1 && !roomPhrase) continue;
+        if (words.empty() || words.size() > 2) continue;
         const auto& adjective = words[0];
         const bool soft = ends(adjective, "яя");
         const std::string ending = soft ? "яя" : ends(adjective, "ая") ? "ая" : ends(adjective, "ый") ? "ый" : "";
         if (ending.empty()) continue;
         const auto stem = adjective.substr(0, adjective.size() - ending.size());
-        std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> utf8;
-        const auto letters = utf8.from_bytes(stem);
-        if (letters.size() < 3 || !std::all_of(letters.begin(), letters.end(), [](char32_t c) { return (c >= U'а' && c <= U'я') || c == U'ё'; })) continue;
+        if (!russianWord(stem)) continue;
         // Hushing/stressed paradigms need explicit reviewed forms. Do not
         // guess the stress needed for their endings or masculine nominative.
         if (!soft && (ends(stem,"ж") || ends(stem,"ш") || ends(stem,"ч") || ends(stem,"щ"))) continue;
+        if (words.size() == 2 && !roomPhrase) {
+            // «тестовая гостиная» → «в тестовой гостиной». Neither word
+            // alone names this room. The resolver requires the preposition.
+            const auto& noun = words[1];
+            if (ending == "ый" || !russianWord(noun)) continue;
+            const auto prefix = stem + (soft ? "ей " : "ой ");
+            if (ends(noun, "ная") || ends(noun, "ская"))
+                result.insert(prefix + noun.substr(0, noun.size() - std::string_view("ая").size()) + "ой");
+            else if (ends(noun, "ица"))
+                result.insert(prefix + noun.substr(0, noun.size() - std::string_view("а").size()) + "е");
+            else if (ends(noun, "ня"))
+                result.insert(prefix + noun.substr(0, noun.size() - std::string_view("я").size()) + "е");
+            continue;
+        }
         const bool spellingI = soft || ends(stem, "к") || ends(stem, "г") || ends(stem, "х");
         const std::vector<std::string> endings = soft
             ? std::vector<std::string>{"яя", "ей", "юю", "ее", "ем", "его", "ему", "им"}

@@ -26,6 +26,29 @@ std::vector<Token> tokens(std::string_view original) {
     return result;
 }
 bool digit(const std::string& text) { return text.find_first_of("0123456789") != std::string::npos; }
+// An exact object case of a whole device alias, optionally followed by
+// its literal number. Never mix a derived ending with a spelling correction.
+bool deviceAccusative(const std::vector<Token>& alias, const std::vector<Token>& input, std::size_t start) {
+    auto count = alias.size();
+    if (alias.back().text.find_first_not_of("0123456789") == std::string::npos) {
+        --count;
+        if (alias.back().text != input[start + count].text) return false;
+    }
+    if (count != 1 && count != 2) return false;
+    const auto form = [&](std::size_t i, std::string_view from, std::string_view to) {
+        const std::string_view name = alias[i].text, spoken = input[start + i].text;
+        if (name.size() <= from.size() || spoken.size() <= to.size()) return false;
+        const auto stem = name.substr(0, name.size() - from.size());
+        if (name.substr(stem.size()) != from || spoken.substr(0, stem.size()) != stem ||
+            spoken.substr(stem.size()) != to) return false;
+        std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> utf8;
+        const auto letters = utf8.from_bytes(stem.data(), stem.data() + stem.size());
+        return letters.size() >= 3 && std::all_of(letters.begin(), letters.end(), [](char32_t c) {
+            return (c >= U'а' && c <= U'я') || c == U'ё';
+        });
+    };
+    return form(count - 1, "а", "у") && (count == 1 || form(0, "ая", "ую") || form(0, "яя", "юю"));
+}
 bool oneEdit(const std::string& a, const std::string& b) {
     std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> utf8;
     const auto x = utf8.from_bytes(a), y = utf8.from_bytes(b);
@@ -54,14 +77,16 @@ bool oneEdit(const std::string& a, const std::string& b) {
     return edits + (i < x.size() || j < y.size() ? 1 : 0) == 1;
 }
 void collect(std::vector<MentionEvidence>& matches, const std::vector<Token>& input, std::string_view original,
-             const std::string& id, const std::string& category, const std::string& alias, bool fuzzy, bool numbered = false) {
+             const std::string& id, const std::string& category, const std::string& alias, bool fuzzy,
+             bool numbered = false, bool inflectDevice = false) {
     const auto words = tokens(alias);
     if (words.empty() || words.size() > input.size()) return;
     for (std::size_t start = 0; start + words.size() <= input.size(); ++start) {
         int distance = 0; bool valid = true;
         bool numeric = false;
         for (std::size_t i = 0; i < words.size(); ++i) numeric = numeric || digit(words[i].text) || digit(input[start + i].text);
-        for (std::size_t i = 0; i < words.size(); ++i) {
+        const bool grammatical = inflectDevice && deviceAccusative(words, input, start);
+        for (std::size_t i = 0; !grammatical && i < words.size(); ++i) {
             if (words[i].text == input[start + i].text) continue;
             if (!fuzzy || numeric || !oneEdit(words[i].text, input[start + i].text) || ++distance > 1) { valid = false; break; }
         }
@@ -71,7 +96,8 @@ void collect(std::vector<MentionEvidence>& matches, const std::vector<Token>& in
         const auto last = start + words.size();
         if (numbered && !numeric && last < input.size() && digit(input[last].text)) continue;
         const auto begin = input[start].begin, end = input[last - 1].end;
-        matches.push_back({id, category, alias, std::string(original.substr(begin, end - begin)), distance ? "edit_distance_1" : "exact", begin, end, distance});
+        const char* method = grammatical ? "device_grammar" : distance ? "edit_distance_1" : "exact";
+        matches.push_back({id, category, alias, std::string(original.substr(begin, end - begin)), method, begin, end, distance});
     }
 }
 void preferSpecific(std::vector<MentionEvidence>& matches) {
@@ -136,8 +162,10 @@ Grounding DomainView::resolve(std::string_view original, bool allowTypo) const {
     if (snapshot_->configuration().schemaVersion == 2) for (const auto& device : snapshot_->configuration().devices) {
         const bool fuzzy = allowTypo && device.kind != config::DeviceKind::EntranceDoor;
         const bool numbered = std::any_of(device.spokenAliases.begin(), device.spokenAliases.end(), digit) || std::any_of(device.metadata.aliases.begin(), device.metadata.aliases.end(), digit);
-        for (const auto& alias : device.spokenAliases) collect(result.mentions, input, original, device.id, "device", alias, fuzzy, numbered);
-        for (const auto& alias : device.metadata.aliases) collect(result.mentions, input, original, device.id, "device", alias, fuzzy, numbered);
+        for (const auto* aliases : {&device.spokenAliases, &device.metadata.aliases})
+            for (const auto& alias : *aliases)
+                collect(result.mentions, input, original, device.id, "device", alias, fuzzy, numbered,
+                        device.kind == config::DeviceKind::Generic);
     }
     preferSpecific(result.mentions);
     std::set<std::string> locations, devices;

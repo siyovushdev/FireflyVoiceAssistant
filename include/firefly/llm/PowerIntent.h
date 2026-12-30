@@ -19,6 +19,8 @@ struct PowerIntentScope {
     std::string contract(const runtime::DomainView& domain) const;
     DecodedResult decode(std::string_view raw, const runtime::DomainView& domain) const;
 };
+std::optional<PowerIntentScope> powerChoices(const runtime::DomainView& domain, const config::Device& device);
+std::optional<bool> requestedPower(std::vector<std::string> intent);
 std::optional<PowerIntentScope> powerIntentScope(const runtime::DomainView& domain,
                                                 std::string_view original);
 std::string powerIntentRules();

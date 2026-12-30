@@ -38,9 +38,12 @@ int main(int argc, char** argv) {
         const auto old = runtime.current();
         const std::string target = "device_lampa";
         const std::string on = "action_lampa_vklyuchit", off = "action_lampa_vyklyuchit";
-        // Even a model willing to name the configured target cannot invent grounding.
+        // The configured «лампа» implies the regular object case, but no diminutive.
+        exact(runtime, "включи лампу в кабинете", target, on);
+        exact(runtime, "выключи лампу в кабинете", target, off);
+        check(model.inferences == 0, "regular accusative required inference");
         model.raw = Json{{"actionId",on},{"targetId",target},{"arguments",Json::object()}}.dump();
-        for (const auto* text : {"включи лампу в кабинете", "выключи лампу в кабинете"}) {
+        for (const auto* text : {"включи лампочку в кабинете", "выключи лампочку в кабинете"}) {
             const auto result = runtime.process(text);
             check(unsupported(result) && result.command.indexStatus == "INDEX_MISS", "owner missing case accepted");
             check(result.command.error.find("target_not_grounded") != std::string::npos, "owner grounding diagnostic lost");
@@ -50,14 +53,15 @@ int main(int argc, char** argv) {
         check(prompt.find("винительном падеже") != std::string::npos, "no object-case instruction");
         check(prompt.find("action_ids") == std::string::npos && prompt.find("device_lampa") == std::string::npos &&
               prompt.find("лампа_включит") == std::string::npos, "device prompt leaks identifiers/state aliases");
-        const auto profile = Json::parse(admin::decodeLanguageProfile(R"({"aliases":["Лампа","лампу"]})", owner, "device", target));
-        check(profile["aliases"].size() == 6, "reviewed owner aliases were erased");
+        const auto profile = Json::parse(admin::decodeLanguageProfile(R"({"aliases":["Лампа","лампу","лампочку"]})", owner, "device", target));
+        check(profile["aliases"].size() == 7, "reviewed owner aliases were erased");
         document["devices"][0]["spoken_aliases"] = profile.at("aliases");
         // Proposal alone does not activate aliases or change the old generation.
-        check(unsupported(runtime.process("включи лампу в кабинете")), "proposal became active");
+        check(unsupported(runtime.process("включи лампочку в кабинете")), "proposal became active");
         check(runtime.current() == old && old->languageIndex->catalogHash() == owner->contentHash(), "proposal changed runtime");
         runtime.apply(config::ConfigLoader::fromJson(document.dump())); // isolated generation only
         const int calls = model.inferences;
+        exact(runtime, "включи лампочку в кабинете", target, on);
         exact(runtime, "включи лампу в кабинете", target, on);
         exact(runtime, "выключи лампу в кабинете", target, off);
         check(model.inferences == calls, "reviewed exact forms called the LLM");

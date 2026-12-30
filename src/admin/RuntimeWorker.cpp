@@ -137,7 +137,7 @@ Json commandJson(const std::string& input, const GenerationResult& result, bool 
             std::holds_alternative<actions::GenericAction>(command.action) ? "PASS" : "NO_ACTION"},
         {"llm", {{"context_ms",command.llmTimings.contextMs},{"prefill_ms",command.llmTimings.prefillMs},
             {"generation_ms",command.llmTimings.generationMs},{"output_tokens",command.llmTimings.outputTokens},
-            {"invoked",command.llmTimings.invoked},{"task",command.llmTimings.task}}},
+            {"invoked",command.llmTimings.invoked},{"cloud",cloud && command.llmTimings.invoked},{"task",command.llmTimings.task}}},
         {"latency_ms", command.latencyMs}, {"revision", result.generation->domain.snapshot()->configuration().revision},
         {"hash", result.generation->domain.snapshot()->contentHash()}};
     if (command.path == CommandPath::LlmFallback && result.guardError.empty()) {
@@ -516,16 +516,16 @@ voice::VoiceResult RuntimeWorker::processVoice(voice::SpeechRecognizer& recogniz
             validateMessage(text);
             auto facts = dialogueFacts(generation, generations_.history(), generations_.modelReady());
             const auto answer = dialogue_.ask(text, facts, preferences.questionsEnabled, preferences.responses == "detailed", [&](std::string_view input) {
-                auto raw = request->classifyOperationalQuestion(input, &questionTimings);
-                const auto first = raw.find_first_not_of(" \t\r\n"), last = raw.find_last_not_of(" \t\r\n");
-                raw = first == std::string::npos ? "null" : raw.substr(first, last - first + 1);
-                const std::string kind = raw == "[1]" ? "state" : raw == "[2]" ? "on_list" : raw == "[3]" ? "last_action" : raw == "[4]" ? "failure" : raw == "[5]" ? "capabilities" : "unsupported";
-                std::cerr << (std::string("OPERATIONAL_QUESTION classifier=") + (model_.cloudCommands() ? "cloud" : "rkllm") + " kind=" + kind + " facts_generated=false\n");
-                if (raw == "[1]") return dialogue::Question::State;
-                if (raw == "[2]") return dialogue::Question::OnList;
-                if (raw == "[3]") return dialogue::Question::LastAction;
-                if (raw == "[4]") return dialogue::Question::Failure;
-                if (raw == "[5]") return dialogue::Question::Capabilities;
+                const auto choice = llm::compactInteger(request->classifyOperationalQuestion(input, &questionTimings));
+                const auto* classifier = !questionTimings.invoked ? "none" : model_.cloudCommands() ? "cloud" : "rkllm";
+                const auto* kind = choice == 1 ? "state" : choice == 2 ? "on_list" : choice == 3 ? "last_action" :
+                                   choice == 4 ? "failure" : choice == 5 ? "capabilities" : "unsupported";
+                std::cerr << (std::string("OPERATIONAL_QUESTION classifier=") + classifier + " kind=" + kind + " facts_generated=false\n");
+                if (choice == 1) return dialogue::Question::State;
+                if (choice == 2) return dialogue::Question::OnList;
+                if (choice == 3) return dialogue::Question::LastAction;
+                if (choice == 4) return dialogue::Question::Failure;
+                if (choice == 5) return dialogue::Question::Capabilities;
                 return dialogue::Question::Unclear;
             }, [&](const std::vector<std::string>& targets) {
                 return voiceReadback(generation,dialogueFacts(generation,generations_.history(),generations_.modelReady()),targets,stopped);
@@ -574,7 +574,9 @@ voice::VoiceResult RuntimeWorker::processVoice(voice::SpeechRecognizer& recogniz
           lastVoice_ = Json{{"audio_detected",true},{"duration_seconds",result.durationSeconds},
               {"processing_ms",result.processingMs},{"speech_seconds",result.speechSeconds},{"stt_ms",result.recognition.latencyMs},{"transcript",result.recognition.text},{"inline",result.inlineWake},
               {"wake_prefix_removed",result.wakePrefixRemoved},{"wake_only",result.wakeOnly},{"command_text",result.commandText},
-              {"error",result.error},{"reply_mode",result.replyMode},{"generation_id",result.replyGeneration},{"llm",{{"invoked",result.llmTimings.invoked},{"task",result.llmTimings.task}}},{"reply_text",result.replyText},{"reply_kind",result.replyKind},{"reply_reason",result.replyReason},
+              {"error",result.error},{"reply_mode",result.replyMode},{"generation_id",result.replyGeneration},
+              {"llm",{{"invoked",result.llmTimings.invoked},{"cloud",result.llmTimings.invoked && model_.cloudCommands()},{"task",result.llmTimings.task}}},
+              {"reply_text",result.replyText},{"reply_kind",result.replyKind},{"reply_reason",result.replyReason},
               {"command",voiceCommand.empty()?Json(nullptr):Json::parse(voiceCommand)}}.dump(); }
         if (!result.error.empty()) remember(Json{{"input",result.recognition.text},{"error",result.error},{"result",{{"unsupported",true}}},
             {"generation_id",generation.id},{"execution",nullptr}}.dump(), "voice");

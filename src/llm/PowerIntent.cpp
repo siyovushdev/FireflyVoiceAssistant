@@ -1,4 +1,5 @@
 #include "firefly/llm/PowerIntent.h"
+#include "firefly/llm/CompactActionDecoder.h"
 #include "firefly/language/Integer.h"
 #include "../Text.h"
 #include <algorithm>
@@ -71,6 +72,59 @@ bool powerRequestForm(std::string_view phrase) {
     }
     return true;
 }
+std::optional<PowerIntentScope> powerChoices(const runtime::DomainView& domain, const config::Device& device) {
+    if (!device.enabled || device.kind != config::DeviceKind::Generic) return std::nullopt;
+    const auto power = std::find_if(device.state.begin(), device.state.end(), [](const auto& field) {
+        return field.id == "power" && field.type == "boolean";
+    });
+    if (power == device.state.end()) return std::nullopt;
+    PowerIntentScope scope;
+    scope.targetId = device.id;
+    for (const auto& id : device.actionIds) {
+        const auto& action = domain.snapshot()->configuration().actions.at(domain.snapshot()->actionIndex().at(id));
+        if (!action.enabled || action.operation != config::Operation::AssignState ||
+            !action.parameters.empty() || action.assignments.size() != 1) continue;
+        const auto& assignment = action.assignments.front();
+        if (assignment.field != "power" || assignment.argument || !assignment.value ||
+            !std::holds_alternative<bool>(assignment.value->data())) continue;
+        const actions::GenericAction candidate(id, device.id, {});
+        if (domain.validate(candidate) != actions::CandidateResult(candidate)) continue;
+        auto& selected = std::get<bool>(assignment.value->data()) ? scope.onActionId : scope.offActionId;
+        if (!selected.empty()) return std::nullopt; // No arbitrary first action.
+        selected = id;
+    }
+    if (scope.onActionId.empty() || scope.offActionId.empty()) return std::nullopt;
+    return scope;
+}
+
+// Only the words outside verified device and room spans are passed here.
+// A Russian imperative ending alone (e.g. почини) carries no power polarity.
+std::optional<bool> requestedPower(std::vector<std::string> intent) {
+    std::string phrase;
+    for (auto& word : intent) {
+        if (word == "пожалуйста" || word == "уже" || word == "же" || word == "мне" ||
+            (phrase.empty() && (word == "а" || word == "давай" || word == "давайте"))) continue;
+        if (!phrase.empty()) phrase += " ";
+        phrase += requestVerb(word);
+    }
+    if (phrase == "да будет" || phrase == "пусть горит" || phrase == "пускай горит" ||
+        phrase == "пусть включится" || phrase == "пускай включится" || phrase == "пусть загорится" ||
+        phrase == "сделай светло" || phrase == "сделай чтобы стало светло" ||
+        phrase == "сделай так чтобы стало светло") return true;
+    if (phrase == "пусть погаснет" || phrase == "пускай погаснет" || phrase == "пусть выключится" ||
+        phrase == "пускай выключится" || phrase == "сделай темно") return false;
+    for (const std::string_view prefix : {"да ", "можешь ", "можете ", "можно ", "будь добр ", "будь добра ", "будьте добры "})
+        if (phrase.rfind(prefix,0) == 0) { phrase.erase(0,prefix.size()); break; }
+    if (ends(phrase, " ка")) phrase.resize(phrase.size() - std::string_view(" ка").size());
+    static const std::set<std::string> on{"включи","включите","включить","включай","включайте",
+        "вруби","врубите","врубить","врубай","врубайте","зажги","зажгите","зажечь","зажигай"};
+    static const std::set<std::string> off{"выключи","выключите","выключить","выключай","выключайте",
+        "отключи","отключите","отключить","отключай","выруби","вырубите","вырубить","вырубай","вырубайте",
+        "потуши","потушите","потушить","погаси","погасите","погасить","гаси","гасите"};
+    if (on.count(phrase)) return true;
+    if (off.count(phrase)) return false;
+    return std::nullopt;
+}
 std::optional<PowerIntentScope> powerIntentScope(const runtime::DomainView& domain,
                                                 std::string_view original) {
     if (original.empty() || original.size() > 192 || domain.snapshot()->configuration().schemaVersion != 2)
@@ -82,26 +136,9 @@ std::optional<PowerIntentScope> powerIntentScope(const runtime::DomainView& doma
     if (!target || !target->enabled || target->kind != config::DeviceKind::Generic) return std::nullopt;
     if (grounding.locations.size() > 1 || (!grounding.locations.empty() &&
         (!target->roomId || grounding.locations.front() != *target->roomId))) return std::nullopt;
-    const auto power = std::find_if(target->state.begin(), target->state.end(), [](const auto& field) {
-        return field.id == "power" && field.type == "boolean";
-    });
-    if (power == target->state.end()) return std::nullopt;
-    PowerIntentScope scope;
-    scope.targetId = target->id;
-    for (const auto& id : target->actionIds) {
-        const auto& action = domain.snapshot()->configuration().actions.at(domain.snapshot()->actionIndex().at(id));
-        if (!action.enabled || action.operation != config::Operation::AssignState ||
-            !action.parameters.empty() || action.assignments.size() != 1) continue;
-        const auto& assignment = action.assignments.front();
-        if (assignment.field != "power" || assignment.argument || !assignment.value ||
-            !std::holds_alternative<bool>(assignment.value->data())) continue;
-        const actions::GenericAction candidate(id, target->id, {});
-        if (domain.validate(candidate) != actions::CandidateResult(candidate)) continue;
-        auto& selected = std::get<bool>(assignment.value->data()) ? scope.onActionId : scope.offActionId;
-        if (!selected.empty()) return std::nullopt; // No arbitrary first action.
-        selected = id;
-    }
-    if (scope.onActionId.empty() || scope.offActionId.empty()) return std::nullopt;
+    auto choices = powerChoices(domain,*target);
+    if (!choices) return std::nullopt;
+    auto& scope = *choices;
     // A recognized verb does not imply complete language coverage. A polite
     // request can need semantic fallback even though its action alias is known.
     // Preserve that explicit choice; the model cannot switch it to its opposite.
@@ -161,9 +198,9 @@ std::optional<PowerIntentScope> powerIntentScope(const runtime::DomainView& doma
     };
     for (std::size_t i = 0; i < words.size(); ++i) {
         if (covered[i]) continue;
-        if (words[i] == "пожалуйста" || (i == 0 && words[i] == "а")) authorizeCourtesy(i);
+        if (words[i] == "пожалуйста" || words[i] == "мне" || (i == 0 && (words[i] == "а" || words[i] == "давай"))) authorizeCourtesy(i);
         else if (i + 1 < words.size() &&
-                 ((words[i] == "будь" && words[i + 1] == "добр") ||
+                 ((words[i] == "будь" && (words[i + 1] == "добр" || words[i + 1] == "добра")) ||
                   (words[i] == "будьте" && words[i + 1] == "добры"))) {
             authorizeCourtesy(i); authorizeCourtesy(++i);
         } else if (words[i] == "ка") {
@@ -178,7 +215,7 @@ std::optional<PowerIntentScope> powerIntentScope(const runtime::DomainView& doma
     const auto leading = std::find(covered.begin(), covered.end(), false);
     if (leading != covered.end()) {
         const auto i = static_cast<std::size_t>(leading - covered.begin());
-        if (words[i] == "можешь" || words[i] == "можете") {
+        if (words[i] == "можешь" || words[i] == "можете" || words[i] == "можно") {
             modal = true; authorizeCourtesy(i);
         }
     }
@@ -214,6 +251,11 @@ std::optional<PowerIntentScope> powerIntentScope(const runtime::DomainView& doma
         if (verb != words[begin]) form.replace(0, words[begin].size(), verb);
         if (!powerRequestForm(form)) return std::nullopt;
     }
+    std::vector<std::string> intent;
+    for (auto i = begin; i <= end; ++i) if (!courtesy[i]) intent.push_back(words[i]);
+    const auto direction = requestedPower(intent);
+    if (!direction || (scope.explicitPower && direction != scope.explicitPower)) return std::nullopt;
+    scope.explicitPower = direction;
     scope.requestSpans.emplace_back(spans[begin].first, spans[end].second);
     return scope;
 }
@@ -235,8 +277,9 @@ DecodedResult PowerIntentScope::decode(std::string_view raw, const runtime::Doma
     if (begin == std::string_view::npos) return fail("Empty power intent");
     raw = raw.substr(begin, raw.find_last_not_of(" \t\r\n") - begin + 1);
     if (raw == "null") return {actions::Unsupported{}, DecodeStatus::Unsupported, "Model found no unambiguous power request", true};
-    if (raw != "[0]" && raw != "[1]") return fail("Expected exactly [0], [1] or null");
-    const bool on = raw == "[1]";
+    const auto choice = compactInteger(raw);
+    if (choice != 0 && choice != 1) return fail("Expected exactly [0], [1] or null");
+    const bool on = *choice == 1;
     if (explicitPower && on != *explicitPower) return fail("Model power choice contradicts original command");
     const actions::GenericAction candidate(on ? onActionId : offActionId, targetId, {});
     if (domain.validate(candidate) != actions::CandidateResult(candidate)) return fail("Power intent outside permitted domain");

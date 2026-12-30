@@ -17,11 +17,20 @@ public:
     virtual llm::CommandProtocol commandProtocol() const { return llm::CommandProtocol::Structured; }
     virtual std::string inferCommand(std::string_view original, std::string_view) { return infer(original); }
     virtual void useContext(const std::string& prompt) = 0;
+    // Admission and Apply always use useContext. A single inference only prepares
+    // the selected command backend, including for read-only voice questions.
+    virtual void prepareCommandContext(const std::string& prompt) { useContext(prompt); }
+    virtual std::string invokeCommand(std::string_view text, std::optional<std::string_view> contract,
+                                      CommandTimings* timings) {
+        if (timings) timings->invoked = true;
+        return contract ? inferCommand(text, *contract) : infer(text);
+    }
     virtual bool ready() const = 0;
     virtual int contextTokens() const { return -1; }
     virtual void useAdminContext(const std::string& prompt, int) { useContext(prompt); }
     virtual void useAdminDocumentContext(const std::string& prompt, int budget) { useAdminContext(prompt, budget); }
     virtual bool setupRequired() const { return false; }
+    virtual bool aiFirst() const { return false; }
     virtual bool cloudCommands() const { return false; }
     virtual bool cloudSetup() const { return false; }
     // Empty request reads the public selection. Credentials stay in-process.
@@ -52,6 +61,9 @@ struct GenerationResult {
     CommandResult command;
     std::optional<execution::ExecutionResult> execution;
     std::string guardError;
+    std::vector<actions::GenericAction> groupActions{};
+    std::vector<execution::ExecutionResult> groupExecutions{};
+    std::string clarification{};
 };
 struct CommandGuard {
     std::string expectedHash;

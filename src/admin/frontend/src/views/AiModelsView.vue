@@ -5,7 +5,7 @@ import { createAiModels, providerGroups, providers, type Profile, type Provider 
 import { session, setupBusy } from '../stores/setup.js';
 
 const roles = [
-    { id: 'commands', title: 'Команды', description: 'Разбор команд, которые требуют помощи ИИ.' },
+    { id: 'commands', title: 'Команды', description: 'Разбор разговорных фраз для управления домом.' },
     { id: 'setup', title: 'AI Настройка', description: 'Подготовка черновика и подсказки для настройки дома.' },
 ] as const;
 const models = createAiModels();
@@ -45,7 +45,7 @@ function removeProfile(profile: Profile) {
     }
 }
 function reload() {
-    if (dirty.value && !window.confirm('Сбросить несохранённый выбор моделей и обновить настройки?')) return;
+    if (dirty.value && !window.confirm('Сбросить несохранённые изменения и обновить настройки?')) return;
     clearKey();
     void models.load();
 }
@@ -55,7 +55,7 @@ onMounted(() => {
 });
 onBeforeRouteLeave(() => {
     if (pending.value && pending.value !== 'load') return window.confirm('Запрос уже отправлен. Уйти, не дожидаясь результата?');
-    return !dirty.value || window.confirm('Уйти без сохранения выбора моделей?');
+    return !dirty.value || window.confirm('Уйти без сохранения настроек ИИ?');
 });
 onBeforeUnmount(() => {
     window.removeEventListener('pagehide', clearKey);
@@ -73,7 +73,7 @@ onBeforeUnmount(() => {
         <p v-else-if="success" ref="feedback" class="notice" role="status">{{ success }}</p>
         <template v-if="saved">
             <p v-if="!saved.enabled" class="notice">Облачные модели не подключены. Доступна только локальная обработка на Firefly.</p>
-            <p v-else-if="setupActive" class="notice">Чтобы выбрать другую модель, завершите AI Настройку.</p>
+            <p v-else-if="setupActive" class="notice">Чтобы изменить настройки ИИ, завершите AI Настройку.</p>
             <section class="panel" aria-labelledby="ai-roles-heading">
                 <header class="row">
                     <h2 id="ai-roles-heading">Модели для задач</h2>
@@ -94,10 +94,23 @@ onBeforeUnmount(() => {
                                 <option v-for="profile in saved.profiles" :key="profile.id" :value="profile.id">{{ label(profile) }}</option>
                             </select>
                             <small v-if="choice[role.id] !== saved[role.id]">Сохранено · {{ modelName(saved[role.id]) }}</small>
+                            <template v-if="role.id === 'commands' && saved.enabled">
+                                <label class="check">
+                                    <input v-model="choice.ai_first" type="checkbox" aria-describedby="ai-command-mode">
+                                    Поручать ИИ разбор каждой команды
+                                </label>
+                                <small id="ai-command-mode" class="muted">
+                                    <template v-if="choice.ai_first">Firefly проверит ответ модели перед выполнением команды.</template>
+                                    <template v-else>Знакомые команды Firefly выполняет по правилам. Для остальных обращается к ИИ.</template>
+                                </small>
+                            </template>
                         </div>
                     </div>
                     <div v-if="cloud" class="notice">
                         <p v-for="role in recipients" :key="role.id"><strong>{{ role.title }}</strong> → {{ modelName(choice[role.id]) }}</p>
+                        <p v-if="choice.ai_first && choice.commands !== 'local'" role="status">
+                            <strong>Даже для простых команд Firefly отправит в облако текст запроса и названия устройств и комнат из каталога. Для этого нужен интернет.</strong>
+                        </p>
                         <p>Firefly передаст в облако текст запросов и сведения о доме, включая названия, идентификаторы и параметры действий. Аудио останется на Firefly.</p>
                         <p v-for="gateway in gateways" :key="gateway">{{ gateway }} может передать запрос поставщику модели.</p>
                         <p>Для облака нужен интернет. Запросы могут быть платными. Не вводите в них пароли и ключи.</p>
@@ -180,6 +193,7 @@ header h2, h3 { font-size: 17px; margin: 0; }
 .roles { margin: 18px 0; }
 .role { border-radius: 9px; padding: 18px; border: 1px solid var(--line); background: #f8faf6; }
 .role label { font-weight: 600; margin: 0; }
+.role .check { margin-top: 16px; }
 .role p { margin: 6px 0 16px; }
 .role small { display: block; margin-top: 6px; }
 @media (min-width: 701px) and (max-width: 1200px) { .role p { min-height: 3em; } }

@@ -3,6 +3,7 @@
 #include "firefly/config/ConfigLoader.h"
 #include "firefly/language/Integer.h"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <future>
@@ -39,6 +40,43 @@ int main(int argc,char** argv){try{
         if(!a.arguments().empty())check(a.arguments().at("level").value()==value,text+" value");
     }
     check(model.calls==before,"index used Qwen");
+    {
+        auto forms = Json::parse(catalog->canonicalJson());
+        auto& lamp = forms["devices"][0];
+        lamp["spoken_aliases"] = {"рабочая лампа", "подсветка", "лампочка", "сетевая розетка 2"};
+        lamp["metadata"]["aliases"] = {"настольная лампа"};
+        for (const auto& [name, place] : std::vector<std::pair<std::string,std::string>>{
+                 {"тестовая гостиная", "тестовой гостиной"}, {"тестовая мастерская", "тестовой мастерской"},
+                 {"тестовая теплица", "тестовой теплице"}, {"тестовая кухня", "тестовой кухне"}}) {
+            forms["rooms"][0]["speech"] = {{"mentions", {name}}, {"locations", {"в " + name}}};
+            const auto snapshot = config::ConfigLoader::fromJson(forms.dump());
+            const runtime::DomainView domain(snapshot);
+            const auto index = language::LanguageCompiler::compile(snapshot);
+            for (const std::string object : {"рабочую лампу", "настольную лампу", "подсветку", "лампочку", "сетевую розетку 2"}) {
+                const auto phrase = "включи " + object + " в " + place;
+                const auto g = domain.resolve(phrase, false);
+                check(!g.ambiguous && g.devices == std::vector<std::string>{"lamp_a"} &&
+                      g.locations == std::vector<std::string>{"place_a"}, phrase);
+                check(std::any_of(g.mentions.begin(),g.mentions.end(),[&](const auto& m) {
+                    return m.method == "device_grammar" && !m.distance && m.span == object;
+                }), "missing original object span");
+                check(index->match(phrase).kind == language::MatchKind::ExactUnique, phrase + " was not exact");
+            }
+            for (const auto* phrase : {"включи лампу", "включи рабочюю лампу", "включи сетевую розетку",
+                                       "включи сетевую розетку 3", "включи рабочую лампа"})
+                check(domain.resolve(phrase, false).devices.empty(), phrase);
+            check(domain.resolve("включи подсветку " + place, false).locations.empty(), "missing preposition");
+            check(domain.resolve("включи подсветку в тестовой", false).locations.empty(), "partial location matched");
+        }
+        auto other = lamp;
+        other["id"] = "lamp_b";
+        other["spoken_aliases"] = {"подсветку", "гирлянда"};
+        other["metadata"]["aliases"] = Json::array();
+        forms["devices"].push_back(other);
+        const runtime::DomainView domain(config::ConfigLoader::fromJson(forms.dump()));
+        check(domain.resolve("включи подсветку", false).ambiguous, "explicit and derived device forms collided");
+        check(domain.resolve("включи лампочку и гирлянду", false).ambiguous, "second device ignored");
+    }
     for(const auto* value:{"0","1","40","100","ноль","один","сорок","сто","пятьдесят пять","40%"}){
         const auto r=runtime.process(std::string("поставь свет на кухне на ")+value).command;
         check(r.languageRoute=="INDEX_EXACT"&&std::holds_alternative<actions::GenericAction>(r.action),std::string("number ")+value);

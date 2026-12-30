@@ -1,11 +1,14 @@
 #pragma once
 #include "firefly/llm/StructuredOutput.h"
+#include <optional>
 namespace firefly::llm {
 enum class CommandProtocol { Structured, ScopedCompact, StableCompact };
 struct SelectedAction { std::string targetId, actionId; };
 // Deterministic grounding against one immutable catalog. Throws on ambiguity.
 SelectedAction selectAction(const runtime::DomainView& domain, std::string_view original);
 bool compactSupported(const runtime::DomainView& domain, const SelectedAction& selected);
+// Only a single canonical integer in a JSON array, with optional JSON whitespace.
+std::optional<std::int64_t> compactInteger(std::string_view raw);
 std::string compactRules();
 std::string compactContract(const runtime::DomainView& domain, const SelectedAction& selected);
 std::string compactContext(const runtime::DomainView& domain, const SelectedAction& selected);

@@ -59,11 +59,12 @@ interface Settings {
     enabled: boolean;
     commands: string;
     setup: string;
+    ai_first: boolean;
     local_label: string;
     profiles: Profile[];
 }
 type Change =
-    | { action: 'save'; commands: string; setup: string; consent: boolean }
+    | { action: 'save'; commands: string; setup: string; ai_first: boolean; consent: boolean }
     | { action: 'add'; provider: Provider; model: string; api_key: string }
     | { action: 'remove' | 'test'; id: string };
 
@@ -80,6 +81,7 @@ const messages: Record<string, string> = {
 // Keep just the public fields. Never render an echoed request or a provider error.
 function readSettings(data: Settings): Settings {
     if (!Number.isSafeInteger(data.version) || data.version < 0 || typeof data.enabled !== 'boolean'
+        || (data.ai_first !== undefined && typeof data.ai_first !== 'boolean')
         || typeof data.local_label !== 'string' || !data.local_label || !Array.isArray(data.profiles)) throw Error();
     const ids = new Set(['local']);
     const profiles = data.profiles.map(({ id, provider, model }) => {
@@ -90,15 +92,16 @@ function readSettings(data: Settings): Settings {
     });
     if (!ids.has(data.commands) || !ids.has(data.setup)) throw Error();
     return { enabled: data.enabled, local_label: data.local_label, version: data.version,
-        commands: data.commands, setup: data.setup, profiles };
+        commands: data.commands, setup: data.setup, ai_first: data.ai_first ?? false, profiles };
 }
 
 export function createAiModels() {
     const saved = shallowRef<Settings>();
-    const choice = reactive({ commands: 'local', setup: 'local' });
+    const choice = reactive({ commands: 'local', setup: 'local', ai_first: false });
     const consent = ref(false);
-    const dirty = computed(() => !!saved.value &&
-        (choice.commands !== saved.value.commands || choice.setup !== saved.value.setup));
+    const sameChoice = (a: typeof choice, b: typeof choice) =>
+        a.commands === b.commands && a.setup === b.setup && a.ai_first === b.ai_first;
+    const dirty = computed(() => !!saved.value && !sameChoice(choice, saved.value));
     const cloud = computed(() => choice.commands !== 'local' || choice.setup !== 'local');
     const gateways = computed(() => [...new Set((saved.value?.profiles ?? [])
         .filter(p => (p.id === choice.commands || p.id === choice.setup) && providers[p.provider].gateway)
@@ -108,9 +111,10 @@ export function createAiModels() {
     const stale = ref(false);
     watch(choice, () => { consent.value = false; success.value = ''; }, { flush: 'sync' });
 
-    function select(commands: string, setup: string) {
+    function select(commands: string, setup: string, aiFirst = choice.ai_first) {
         choice.commands = commands;
         choice.setup = setup;
+        choice.ai_first = aiFirst;
     }
     async function request(change?: Change) {
         const previous = saved.value;
@@ -120,14 +124,13 @@ export function createAiModels() {
         try {
             const settings = readSettings(await adminRequest<Settings>('/api/ai/models',
                 change ? { ...change, version: previous!.version } : undefined));
-            if (change?.action === 'save' &&
-                (settings.commands !== change.commands || settings.setup !== change.setup)) throw Error();
+            if (change?.action === 'save' && !sameChoice(settings, change)) throw Error();
             saved.value = settings;
             stale.value = false;
-            if (!change || change.action === 'save' || !dirty.value) select(settings.commands, settings.setup);
+            if (!change || change.action === 'save' || !dirty.value) select(settings.commands, settings.setup, settings.ai_first);
             consent.value = false;
             if (change) success.value = {
-                save: 'Выбор моделей сохранён.',
+                save: 'Настройки ИИ сохранены.',
                 add: 'Модель проверена и добавлена. Выберите её для нужной задачи.',
                 test: 'Модель ответила на проверочный запрос.',
                 remove: 'Модель и её ключ удалены с Firefly.',

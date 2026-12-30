@@ -21,7 +21,7 @@ int main(int argc,char** argv){try{
     runtime::DomainView domain(catalog);
     const auto selected=llm::selectAction(domain,"На кухне свет на сорок процентов");
     llm::CompactActionDecoder decoder(domain,selected);
-    for(const auto* raw:{"[0]","[1]","[40]","[100]"," [40]\n"}) {
+    for(const auto* raw:{"[0]","[1]","[40]","[100]"," [40]\n","[ 40 ]"," \t[\n40\r]\n"}) {
         auto result=decoder.decode(raw);check(result.status==llm::DecodeStatus::Action,"valid integer rejected");
         const auto& action=std::get<actions::GenericAction>(result.value);
         check(action.targetId()==selected.targetId && action.actionId()==selected.actionId,"identity changed");
@@ -29,9 +29,10 @@ int main(int argc,char** argv){try{
     check(decoder.decode("U").status==llm::DecodeStatus::Unsupported,"U rejected");
     for(const auto* raw:{"","A","-1","101","01","+40","40.0","4e1","40 0","40\n0","40 процентов","```40```","U extra","{\"brightness\":40}","L|K|40","{\"targetId\":\"device_bedroom_light\"}"})
         check(!decoder.decode(raw).valid(),"malformed/override accepted");
-    for (const auto* raw : {"40", "[01]", "[40.0]", "[40,0]", "[101]", "[-1]", "[40] extra", "[\"40\"]", "[null]", "[U]"}) check(!decoder.decode(raw).valid(),"Malformed scalar tuple accepted");
+    for (const auto* raw : {"40", "[01]", "[40.0]", "[4 0]", "[ 01 ]", "[ -0 ]", "[1e0]", "[+1]", "[4, 0]", "[40,0]", "[101]", "[-1]", "[40] extra", "[\"40\"]", "[null]", "[U]"}) check(!decoder.decode(raw).valid(),"Malformed scalar tuple accepted");
     auto door=llm::selectAction(domain,"Будь добр открой входную дверь");
     llm::CompactActionDecoder doorDecoder(domain,door);
+    check(doorDecoder.decode("[ \n ]").status==llm::DecodeStatus::Action,"valid empty array spacing rejected");
     check(doorDecoder.decode("[]").status==llm::DecodeStatus::Action,"no-argument A rejected");
     check(!doorDecoder.decode("0").valid() && !doorDecoder.decode("A|0").valid(),"unexpected argument accepted");
     Model model;admin::RuntimeGenerations runtime(model);runtime.apply(catalog);

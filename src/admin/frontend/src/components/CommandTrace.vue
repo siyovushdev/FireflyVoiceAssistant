@@ -9,7 +9,12 @@ const trace = computed(() => commandTrace(props.record, props.configuration));
   <h3>Разбор команды</h3>
   <p>Распознано: <strong>{{ trace.input }}</strong></p>
   <p>Обработка: <strong>{{ trace.route }}</strong></p>
-  <p v-if="trace.target && trace.action">Выбрано: {{ trace.target }} → {{ trace.action }}</p>
+  <ol v-if="trace.steps.length" aria-label="Выбранные действия">
+    <li v-for="(step, index) in trace.steps" :key="index">
+      {{ step.target }} → {{ step.action }}<span v-if="step.status"> · {{ step.status }}</span>
+    </li>
+  </ol>
+  <p v-else-if="trace.target && trace.action">Выбрано: {{ trace.target }} → {{ trace.action }}</p>
   <p v-if="trace.reason" role="status">Причина: {{ trace.reason }}</p>
   <p v-if="trace.executed">Исполнитель принял команду. Подтверждённое состояние показано отдельно по сообщению устройства.</p>
 </section></template>

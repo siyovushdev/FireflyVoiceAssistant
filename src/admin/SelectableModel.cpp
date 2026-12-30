@@ -44,6 +44,7 @@ void checkDirectory(int fd) {
 
 struct SelectableModel::Selection {
     std::int64_t version = 0;
+    bool aiFirst = false;
     std::string commands = "local", setup = "local";
     std::map<std::string, CloudProfile> profiles;
 
@@ -58,6 +59,8 @@ struct SelectableModel::Selection {
             !profiles.emplace(id, std::move(profile)).second) invalid();
     }
     void select(const Json& value) {
+        if (!value.at("ai_first").is_boolean()) invalid();
+        aiFirst = value.at("ai_first").get<bool>();
         commands = value.at("commands").get<std::string>();
         setup = value.at("setup").get<std::string>();
         if ((commands != "local" && !profiles.count(commands)) || (setup != "local" && !profiles.count(setup)))
@@ -70,7 +73,7 @@ struct SelectableModel::Selection {
             if (privateFile) entry["api_key"] = p.apiKey;
             list.push_back(std::move(entry));
         }
-        Json value{{"version",version},{"commands",commands},{"setup",setup},{"profiles",std::move(list)}};
+        Json value{{"version",version},{"commands",commands},{"setup",setup},{"ai_first",aiFirst},{"profiles",std::move(list)}};
         if (!privateFile) value.update({{"ok",true},{"enabled",true},{"local_label",LocalLabel}});
         return value;
     }
@@ -95,8 +98,9 @@ SelectableModel::SelectableModel(ContextModel& local, const std::string& directo
             struct stat s{};
             if (::fstat(file.get(), &s) || !S_ISREG(s.st_mode) || s.st_uid != ::geteuid() ||
                 s.st_nlink != 1 || (s.st_mode & 0777) != 0600) storageFailure();
-            const auto saved = parseMessage(config::detail::readDescriptor(file.get()), true);
-            members(saved, {"version", "profiles", "commands", "setup"});
+            auto saved = parseMessage(config::detail::readDescriptor(file.get()), true);
+            if (!saved.contains("ai_first")) saved["ai_first"] = false;
+            members(saved, {"version", "profiles", "commands", "setup", "ai_first"});
             if (!saved.at("version").is_number_unsigned() || saved.at("version") > config::MaxRevision ||
                 !saved.at("profiles").is_array()) storageFailure();
             state->version = saved.at("version").get<std::int64_t>();
@@ -135,7 +139,7 @@ void SelectableModel::persist(const std::shared_ptr<Selection>& next) {
 void SelectableModel::probe(const CloudProfile& profile) const {
     try {
         const auto reply = chat_(profile, "Верни только JSON-массив [1].", "Проверка соединения.", 128, false);
-        if (reply.size() > 64 || Json::parse(reply) != Json::array({1})) invalid();
+        if (reply.size() > 32 || llm::compactInteger(reply) != 1) invalid();
     } catch (const std::exception&) {
         throw config::ConfigError("ai_models_provider", "", "Модель не прошла проверку. Проверьте доступ, ключ, название модели и поддержку Chat Completions.");
     }
@@ -147,7 +151,7 @@ std::string SelectableModel::aiModels(std::string_view body) {
     if (!current) storageFailure();
     if (body.empty()) return current->document(false).dump();
     try {
-        const auto request = parseMessage(body, true);
+        auto request = parseMessage(body, true);
         const auto action = request.at("action").get<std::string>();
         if (!request.at("version").is_number_unsigned()) invalid();
         if (request.at("version") != current->version)
@@ -159,7 +163,9 @@ std::string SelectableModel::aiModels(std::string_view body) {
             next->add({id, request.at("provider"), request.at("model"), request.at("api_key")});
             probe(next->profiles.at(id));
         } else if (action == "save") {
-            members(request, {"action","version","commands","setup","consent"});
+            // A client predating the command mode must not reset it on save.
+            if (!request.contains("ai_first")) request["ai_first"] = current->aiFirst;
+            members(request, {"action","version","commands","setup","consent","ai_first"});
             next->select(request);
             if (!request.at("consent").is_boolean() ||
                 ((next->commands != "local" || next->setup != "local") && request.at("consent") != true))
@@ -182,6 +188,10 @@ std::string SelectableModel::aiModels(std::string_view body) {
     catch (const std::exception&) { invalid(); }
 }
 
+bool SelectableModel::aiFirst() const {
+    const auto selected = std::atomic_load(&selection_);
+    return selected && selected->aiFirst;
+}
 bool SelectableModel::cloudCommands() const {
     const auto selected = std::atomic_load(&selection_);
     return selected && selected->commands != "local";
@@ -194,6 +204,11 @@ void SelectableModel::useContext(const std::string& prompt) {
     if (admin_) throw std::runtime_error("setup_in_progress");
     local_.useContext(prompt);
     prompt_ = prompt;
+}
+void SelectableModel::prepareCommandContext(const std::string& prompt) {
+    if (admin_) throw std::runtime_error("setup_in_progress");
+    if (cloudCommands()) prompt_ = prompt;
+    else local_.prepareCommandContext(prompt);
 }
 void SelectableModel::enterSetup() {
     if (admin_) throw std::runtime_error("setup_busy");
@@ -227,22 +242,24 @@ std::string SelectableModel::inferAdmin(std::string_view text) {
     return chat_(selected->profiles.at(selected->setup), prompt_, text, adminBudget_, true);
 }
 std::string SelectableModel::inferCommand(std::string_view text, std::string_view contract) {
-    if (admin_) throw std::runtime_error("setup_in_progress");
-    const auto selected = std::atomic_load(&selection_);
-    if (!selected || selected->commands == "local") return local_.inferCommand(text, contract);
-    validateCloudInput(text);
-    validateCloudInput(contract);
-    return chat_(selected->profiles.at(selected->commands), prompt_, commandEnvelope(text, contract), RkllmResponseTokens, false);
+    return invokeCommand(text, contract, nullptr);
 }
 std::string SelectableModel::infer(std::string_view text) {
+    return invokeCommand(text, std::nullopt, nullptr);
+}
+std::string SelectableModel::invokeCommand(std::string_view text, std::optional<std::string_view> contract,
+                                           CommandTimings* timings) {
     if (admin_) throw std::runtime_error("setup_in_progress");
     const auto selected = std::atomic_load(&selection_);
-    if (!selected || selected->commands == "local") return local_.infer(text);
+    if (!selected || selected->commands == "local") return local_.invokeCommand(text, contract, timings);
     if (!validInput(text)) invalid();
     validateCloudInput(text);
     // Non-compact actions can carry user-defined descriptions and aliases.
-    validateCloudInput(std::string_view(prompt_).substr(0, prompt_.find("\nRULES:\n")));
-    return chat_(selected->profiles.at(selected->commands), prompt_, text, RkllmResponseTokens, false);
+    if (contract) validateCloudInput(*contract);
+    else validateCloudInput(std::string_view(prompt_).substr(0, prompt_.find("\nRULES:\n")));
+    const auto input = contract ? commandEnvelope(text, *contract) : std::string(text);
+    if (timings) timings->invoked = true;
+    return chat_(selected->profiles.at(selected->commands), prompt_, input, RkllmResponseTokens, false);
 }
 std::string SelectableModel::inferenceMetrics() const {
     const auto selected = std::atomic_load(&selection_);

@@ -38,7 +38,7 @@ public:
     // constructor, alternative authoritative path or snapshot file access.
     using Decoder = std::function<llm::DecodedResult(std::string_view)>;
     CommandEngine(LlmEngine& llm, const DeterministicParser& parser, const runtime::DomainView& domain, Decoder decoder = {}, const language::LanguageIndex* index = nullptr);
-    CommandResult process(std::string_view original);
+    CommandResult process(std::string_view original, bool requireModel = false);
 private:
     LlmEngine& llm_;
     const DeterministicParser& parser_;
