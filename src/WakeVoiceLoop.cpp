@@ -372,11 +372,13 @@ void runWakeVoiceLoop(AudioSource& capture, WakeDetector& wake, VoiceSegmenter& 
     } catch (...) {
         // Future destruction also joins on exception. Never resume ungated capture.
         if (acknowledgement) acknowledgement->cancel();
+        // Signal capture failure before joining: a pending probe may itself
+        // be waiting for the failure notification in order to stop.
+        state("WAKE_UNAVAILABLE");
         if (continuationWorker.valid()) continuationWorker.wait();
         if (confirmationWorker.valid()) confirmationWorker.wait();
         if (worker.valid()) worker.wait();
         finishEarly();
-        state("WAKE_UNAVAILABLE");
         throw;
     }
 }
