@@ -328,7 +328,7 @@ void Api::initializeRuntime() {
     }
     impl_->health.refreshOverall();
 }
-HttpReply Api::handle(std::string_view method, std::string_view path, std::string_view body, std::string_view setupOwner) {
+HttpReply Api::handle(std::string_view method, std::string_view path, std::string_view body, std::string_view setupOwner, bool compact) {
     int status = 200;
     Json reply;
     try {
@@ -498,7 +498,13 @@ HttpReply Api::handle(std::string_view method, std::string_view path, std::strin
         } else if (path == "/api/devices/state" || path == "/api/executions") {
             const auto live = observation.empty() ? impl_->invoke({{"method","observe"}}) : parseMessage(observation);
             const auto key = path == "/api/devices/state" ? "devices" : "executions";
-            reply = {{"ok",true},{key,live.at(key)},{"active",live.at("active")}};
+            // The UI already owns the catalog. Keep the full default response for existing clients.
+            const auto& active = live.at("active");
+            reply = {{"ok",true},{key,live.at(key)}};
+            if (compact && active.is_object()) {
+                reply["active"] = {{"revision",active.at("revision")},{"hash",active.at("hash")},
+                                   {"generation_id",active.at("generation_id")}};
+            } else reply["active"] = active;
             if (path == "/api/devices/state" && live.contains("playground_devices"))
                 reply["playground_devices"] = live.at("playground_devices");
         } else if (path == "/api/mqtt/local-broker") {

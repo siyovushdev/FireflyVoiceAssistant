@@ -6,7 +6,7 @@ import { session, setupBusy } from '../stores/setup.js';
 
 const roles = [
     { id: 'commands', title: 'Команды', description: 'Разбор разговорных фраз для управления домом.' },
-    { id: 'setup', title: 'AI Настройка', description: 'Подготовка черновика и подсказки для настройки дома.' },
+    { id: 'setup', title: 'Настройка с ИИ', description: 'Подготовка черновика и подсказки для настройки дома.' },
 ] as const;
 const models = createAiModels();
 const { saved, choice, consent, dirty, cloud, gateways, pending, stale, success, error } = models;
@@ -18,6 +18,11 @@ const locked = computed(() => !!pending.value || stale.value || setupActive.valu
 const provider = ref<Provider>('openai');
 const providerInfo = computed(() => providers[provider.value]);
 const model = ref('');
+const filter = ref('');
+const groups = computed(() => providerGroups.map(group => ({
+    ...group, ids: group.ids.filter(id => id === provider.value ||
+        (providers[id].name + ' ' + id + ' ' + group.label).toLowerCase().includes(filter.value.trim().toLowerCase())),
+})).filter(group => group.ids.length));
 const duplicate = computed(() => saved.value?.profiles.some(p =>
     p.provider === provider.value && p.model === model.value.trim()));
 const keyInput = ref<HTMLInputElement>();
@@ -73,7 +78,7 @@ onBeforeUnmount(() => {
         <p v-else-if="success" ref="feedback" class="notice" role="status">{{ success }}</p>
         <template v-if="saved">
             <p v-if="!saved.enabled" class="notice">Облачные модели не подключены. Доступна только локальная обработка на Firefly.</p>
-            <p v-else-if="setupActive" class="notice">Чтобы изменить настройки ИИ, завершите AI Настройку.</p>
+            <p v-else-if="setupActive" class="notice">Чтобы изменить настройки ИИ, завершите настройку с ИИ.</p>
             <section class="panel" aria-labelledby="ai-roles-heading">
                 <header class="row">
                     <h2 id="ai-roles-heading">Модели для задач</h2>
@@ -147,10 +152,12 @@ onBeforeUnmount(() => {
                     <p v-if="saved.profiles.length" class="muted">Чтобы удалить используемую модель, сначала выберите другую и сохраните выбор.</p>
                     <form v-if="saved.profiles.length < 16" autocomplete="off" @submit.prevent="addProfile">
                         <h3>Добавить модель</h3>
+                        <label>Найти провайдера<input v-model="filter" type="search" placeholder="Название или регион"></label>
+                        <small v-if="filter">Текущий провайдер остаётся в списке. Выберите нужный вариант ниже.</small>
                         <div class="profile-fields">
                             <label>Провайдер ({{ Object.keys(providers).length }})
                                 <select v-model="provider" :title="providerInfo.name" @change="switchProvider">
-                                    <optgroup v-for="group in providerGroups" :key="group.label" :label="group.label">
+                                    <optgroup v-for="group in groups" :key="group.label" :label="group.label">
                                         <option v-for="id in group.ids" :key="id" :value="id">{{ providers[id].name }}</option>
                                     </optgroup>
                                 </select>
@@ -191,14 +198,14 @@ header, .role .row { justify-content: space-between; }
 header h2, h3 { font-size: 17px; margin: 0; }
 .roles, .profile-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 295px), 1fr)); gap: 16px; }
 .roles { margin: 18px 0; }
-.role { border-radius: 9px; padding: 18px; border: 1px solid var(--line); background: #f8faf6; }
+.role { border-radius: 9px; padding: 18px; border: 1px solid var(--line); background: var(--paper); }
 .role label { font-weight: 600; margin: 0; }
 .role .check { margin-top: 16px; }
 .role p { margin: 6px 0 16px; }
 .role small { display: block; margin-top: 6px; }
 @media (min-width: 701px) and (max-width: 1200px) { .role p { min-height: 3em; } }
-.place { font-size: 12px; color: #29593d; background: #deebdc; padding: 3px 10px; border-radius: 16px; }
-.remote { color: #315370; background: #e4eef7; }
+.place { font-size: 12px; color: var(--green); background: var(--mint); padding: 3px 10px; border-radius: 16px; }
+.remote { color: var(--orange); background: var(--warm); }
 .ai-settings .check { font-size: 14px; align-items: baseline; margin-bottom: 0; }
 .ai-settings .check input { flex-shrink: 0; }
 .profile { padding: 14px 0; border-top: 1px solid var(--line); }

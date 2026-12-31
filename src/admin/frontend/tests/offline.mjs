@@ -7,6 +7,11 @@ const root = new URL('../dist/', import.meta.url);
 const manifest = JSON.parse(await readFile(new URL('firefly-assets.json', root), 'utf8'));
 const names = new Set(manifest.files.map(entry => entry.file));
 assert.ok(names.has('index.html'));
+assert.ok(names.has('assets/firefly.webmanifest'));
+const app = JSON.parse(await readFile(new URL('assets/firefly.webmanifest', root), 'utf8'));
+assert.equal(app.start_url, '/');
+assert.equal(app.display, 'standalone');
+assert.ok(app.icons.length && app.icons.every(icon => icon.src.startsWith('/assets/') && names.has(icon.src.slice(1))));
 assert.ok([...names].some(name => /^assets\/.+-[\w-]+\.js$/.test(name)), 'hashed JS');
 assert.ok([...names].some(name => /^assets\/.+-[\w-]+\.css$/.test(name)), 'hashed CSS');
 for (const entry of manifest.files) {

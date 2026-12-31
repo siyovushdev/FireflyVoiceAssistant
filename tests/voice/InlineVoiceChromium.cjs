@@ -15,10 +15,8 @@ async function js(expression){const r=await send('Runtime.evaluate',{expression,
 async function click(label,scope='dialog[open]'){await js(`(() => {const root=document.querySelector(${JSON.stringify(scope)});const b=[...root.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(label)});if(!b||b.disabled)throw Error('No active button '+${JSON.stringify(label)});b.click();})()`);}
 async function api(endpoint,body,method){const r=await fetch(url+endpoint,{method:method||(body?'POST':'GET'),headers:{'Content-Type':'application/json','X-Firefly-Admin':'1'},body:body?JSON.stringify(body):undefined});const j=await r.json();assert.ok(r.ok,JSON.stringify(j));return j;}
 const identity=c=>({revision:c.revision,hash:c.hash});
-async function originalTask(){await js(`document.querySelector('[data-testid="voice-settings"]').click()`);await until(()=>js(`!!document.querySelector('dialog[open] [data-testid="voice-responses"]')`),'voice task');}
-async function prefs(mode,questions){await js(`(() => {const s=document.querySelector('[data-testid="voice-responses"]');s.value=${JSON.stringify(mode)};s.dispatchEvent(new Event('change',{bubbles:true}));const q=document.querySelector('[data-testid="voice-questions"]');if(q.checked!==${questions})q.click();})()`);}
 async function stage(){await click('Добавить в план');await until(()=>js(`!document.querySelector('dialog[open]')`),'staged');}
-async function review(){await click('Сохранить и применить','main .manual-toolbar');await until(()=>js(`[...document.querySelectorAll('dialog[open] button')].some(b=>b.textContent.trim()==='Подтвердить применение'&&!b.disabled)`),'review');}
+async function review(){await click('Проверить изменения','main .manual-toolbar');await until(()=>js(`[...document.querySelectorAll('dialog[open] button')].some(b=>b.textContent.trim()==='Подтвердить применение'&&!b.disabled)`),'review');}
 async function close(){if(ws)try{ws.close();}catch{}if(chrome){chrome.kill('SIGTERM');await new Promise(r=>chrome.once('exit',r));}if(appProcess){appProcess.stdin.end();await Promise.race([new Promise(r=>appProcess.once('exit',r)),sleep(5000).then(()=>appProcess.kill('SIGKILL'))]);}fs.closeSync(log);fs.closeSync(chromeLog);fs.rmSync(tmp,{recursive:true,force:true});}
 (async()=>{try{
  appProcess=spawn(app,[path.join(tmp,'store'),path.join(tmp,'initial.json')],{stdio:['pipe','pipe',log]});let output='';appProcess.stdout.on('data',b=>output+=b);
@@ -30,8 +28,11 @@ async function close(){if(ws)try{ws.close();}catch{}if(chrome){chrome.kill('SIGT
  ws=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);pending.delete(m.id);if(p)m.error?p.reject(m.error):p.resolve(m.result);}else if(m.method==='Runtime.exceptionThrown')errors.push(m.params);else if(m.method==='Fetch.requestPaused'){const {request,requestId}=m.params;requests.push(request);if(request.url.startsWith(url+'/'))send('Fetch.continueRequest',{requestId});else{external.push(request.url);send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});}}else if(m.method==='Page.javascriptDialogOpening')send('Page.handleJavaScriptDialog',{accept:true});};
  await send('Runtime.enable');await send('Page.enable');await send('Fetch.enable',{patterns:[{urlPattern:'*'}]});
- await send('Page.navigate',{url:url+'/#/overview'});await until(()=>js(`!!document.querySelector('[data-testid="voice-settings"]')`),'overview');
- async function task(){await js(`document.querySelector('[data-testid="voice-input-settings"]').click()`);await until(()=>js(`!!document.querySelector('dialog[open] [data-testid="inline-commands"]')`),'input task');}
+ await send('Page.navigate',{url:url+'/#/overview'});
+ await until(()=>js(`!!document.querySelector('nav a[href$="#/system"]')`),'overview');
+ await js(`document.querySelector('nav a[href$="#/system"]').click()`);
+ await until(()=>js(`!!document.querySelector('[data-testid="voice-settings"]')`),'system settings');
+ async function task(){await js(`document.querySelector('[data-testid="voice-settings"]').click()`);await until(()=>js(`!!document.querySelector('dialog[open] [data-testid="inline-commands"]')`),'input task');}
  async function toggle(value){await js(`(() => {const e=document.querySelector('[data-testid="inline-commands"]');if(e.checked!==${value})e.click();})()`);}
  const originalF2=before.configuration.system.voice_dialogue;
  await task();await toggle(true);await click('Отмена');await until(()=>js(`!document.querySelector('dialog[open]')`),'cancel');assert.equal((await api('/api/config')).hash,before.hash);
@@ -43,12 +44,12 @@ async function close(){if(ws)try{ws.close();}catch{}if(chrome){chrome.kill('SIGT
   assert.equal(requests.filter(r=>r.method==='PUT'&&new URL(r.url).pathname==='/api/config').length,i+1);
   assert.equal(requests.filter(r=>r.method==='POST'&&new URL(r.url).pathname==='/api/config/apply').length,i+1);
   assert.equal((await api('/api/status')).worker_pid,originalPid);assert.deepEqual((await api('/api/config')).configuration.system.voice_dialogue,originalF2);
-  await js('window.__fireflyTestOldDocument=true');await send('Page.reload');await until(()=>js(`!window.__fireflyTestOldDocument&&document.readyState==='complete'&&!!document.querySelector('[data-testid="voice-input-settings"]')`),'reload');
+  await js('window.__fireflyTestOldDocument=true');await send('Page.reload');await until(()=>js(`!window.__fireflyTestOldDocument&&document.readyState==='complete'&&!!document.querySelector('[data-testid="voice-settings"]')`),'reload');
   await task();assert.equal(await js(`document.querySelector('[data-testid="inline-commands"]').checked`),enabled);await click('Отмена');
  }
  await task();await toggle(true);await stage();await review();
  const current=await api('/api/config'),other=structuredClone(current.configuration);other.system.name='Другая вкладка';await api('/api/config',{configuration:other,expected:identity(current)},'PUT');
- await click('Подтвердить применение');await until(()=>js(`document.querySelector('dialog[open]')?.innerText.includes('измен')||document.querySelector('dialog[open]')?.innerText.includes('верси')`),'CAS rejection');await sleep(300);
+ await click('Подтвердить применение');await until(()=>js(`document.querySelector('dialog[open] [role="alert"]')?.innerText.includes('изменилась конфигурация')`),'CAS rejection');await sleep(300);
  assert.equal(requests.filter(r=>r.method==='PUT'&&new URL(r.url).pathname==='/api/config').length,2);assert.equal((await api('/api/status')).voice_input.inline_commands,false);
  assert.equal((await api('/api/executions')).executions.length,0);assert.equal(external.length,0);assert.equal(errors.length,0,JSON.stringify(errors));
  const shot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});fs.writeFileSync(path.join(out,'inline-settings.png'),Buffer.from(shot.data,'base64'));

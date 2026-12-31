@@ -7,7 +7,7 @@ import type { BindingDto, ModbusMappingDto, ModbusTransport, ConnectionDto } fro
 import type { Issue } from '../api/admin.js';
 import TaskErrors from './forms/TaskErrors.vue';
 const props = defineProps<{ transport: ModbusTransport }>();
-const emit = defineEmits<{ ready: []; back: [] }>();
+const emit = defineEmits<{ cancel: []; ready: []; back: [] }>();
 const task = manual.task.value!, config = task.buffer, transport = props.transport;
 const label = transport === 'modbus_tcp' ? 'Modbus TCP' : 'Modbus RTU';
 const initialId = task.id.startsWith('@') ? task.id.slice(1) :
@@ -132,5 +132,5 @@ async function finish() {
     <section v-for="[id] in edits" :key="id"><h4>{{ config.devices.find(d => d.id === id)?.name }}</h4><p v-for="action in config.actions.filter(a => config.devices.find(d => d.id === id)?.action_ids.includes(a.id))" :key="action.id">{{ action.name }}: {{ connectionActionSummary(preview, id, action.id) }}</p><p>Чтение: {{ connectionObservationSummary(preview, id) }}</p></section>
     <p>Связь и оборудование ещё не проверялись. Команды и чтение не отправлялись. Далее откроется общий Review перед сохранением и Apply.</p>
   </div>
-  <div class="wizard-footer"><TaskErrors :issues="[...issues, ...manual.issues.value]" /><div class="inline-actions"><button type="button" @click="manual.cancel()">Отмена</button><button v-if="step > 1" type="button" @click="step--; issues = []">Назад</button><button v-if="step < 4" type="button" class="primary" @click="next">Далее</button><button v-else type="button" class="primary" :disabled="manual.busy.value" @click="finish">К общему Review</button></div></div>
+  <div class="wizard-footer"><TaskErrors :issues="[...issues, ...manual.issues.value]" /><div class="inline-actions"><button type="button" @click="emit('cancel')">Отмена</button><button v-if="step > 1" type="button" @click="step--; issues = []">Назад</button><button v-if="step < 4" type="button" class="primary" @click="next">Далее</button><button v-else type="button" class="primary" :disabled="manual.busy.value" @click="finish">К общему Review</button></div></div>
 </div></template>

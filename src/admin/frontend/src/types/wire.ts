@@ -2,7 +2,7 @@
 // read responses remain immutable; editing uses a separate complete clone.
 export interface WireObject { readonly [key: string]: unknown }
 export type Scalar = string | number | boolean;
-export interface Identity extends WireObject { readonly revision: number; readonly hash: string }
+export interface Identity extends WireObject { readonly revision: number; readonly hash: string; readonly generation_id?: number }
 export interface ZoneDto extends WireObject {
     readonly id: string; readonly name: string;
     readonly speech?: { readonly mentions: readonly string[]; readonly locations: readonly string[] };
@@ -53,6 +53,7 @@ export interface ConnectionDto extends WireObject {
 }
 export interface ConfigurationDto extends WireObject {
     readonly schema_version: number; readonly revision: number;
+    readonly safety?: { readonly restrictions: readonly { readonly device_id: string; readonly action_id: string }[] };
     readonly system: WireObject & { readonly id: string; readonly name: string;
         readonly voice_dialogue?: { readonly responses: 'off' | 'brief' | 'detailed'; readonly questions_enabled: boolean };
         readonly voice_input?: { readonly inline_commands: boolean } };
@@ -82,14 +83,14 @@ export interface DeviceStateDto extends WireObject {
     readonly last_observation_at_ms?: number | null; readonly observation_age_ms?: number | null;
 }
 export interface StatesDto extends WireObject {
-    readonly ok: true; readonly active: CatalogDto | null; readonly devices: readonly DeviceStateDto[];
+    readonly ok: true; readonly active: Identity | null; readonly devices: readonly DeviceStateDto[];
 }
 export interface ExecutionDto extends WireObject {
     readonly sequence: number; readonly generation_id: number; readonly timestamp_ms: number; readonly source: string;
     readonly execution: WireObject & { readonly targetId: string; readonly actionId: string; readonly success: boolean; readonly status: string; readonly error: string };
 }
 export interface ExecutionsDto extends WireObject {
-    readonly ok: true; readonly active: CatalogDto | null; readonly executions: readonly ExecutionDto[];
+    readonly ok: true; readonly active: Identity | null; readonly executions: readonly ExecutionDto[];
 }
 export interface ApiResponses {
     '/api/status': StatusDto;

@@ -620,3 +620,39 @@ test('M20 MQTT wizard probe UI cannot claim TCP-only success or silently send br
     assert.doesNotMatch(ui, /\/api\/mqtt\/local-broker',\s*\{.*operation:\s*'enable'/,
         'probe UI must not start the broker');
 });
+
+test('slow journal does not block the catalog, and polling reuses only matching versions', async () => {
+    const active = catalog();
+    const version = { hash: active.hash, revision: active.revision, generation_id: active.generation_id };
+    const seen = [];
+    let release, entered;
+    const history = new Promise(resolve => { release = resolve; });
+    const waiting = new Promise(resolve => { entered = resolve; });
+    const replies = {
+        '/api/status': { ok: true, runtime_ready: true, runtime_busy: false, needs_apply: false, stored: version, active: version },
+        '/api/config/active': { ok: true, active }, '/api/config': active,
+        '/api/devices/state': { ok: true, active: version, devices: [state(property('confirmed', true))] },
+        '/api/executions': { ok: true, active: version, executions: [] },
+    };
+    const store = createSystemStore(async path => {
+        seen.push(path);
+        if (path === '/api/executions') { entered(); await history; }
+        return decodeResponse(path, replies[path]);
+    });
+    const refresh = store.refresh();
+    await waiting;
+    assert.equal(store.loading.value, false);
+    assert.equal(store.historyLoading.value, true);
+    assert.equal(store.devices.value.at(-1).properties[0].tone, 'confirmed');
+    release(); await refresh;
+    seen.length = 0;
+    await store.refresh(false, false);
+    assert.deepEqual(seen, ['/api/status', '/api/devices/state']);
+    seen.length = 0;
+    replies['/api/devices/state'] = { ...replies['/api/devices/state'], active: { ...version, generation_id: 7 } };
+    await store.refresh(false, false);
+    assert.deepEqual(seen, ['/api/status', '/api/devices/state', '/api/config/active']);
+    assert.equal(store.stateMismatch.value, true);
+    assert.equal(store.devices.value.at(-1).properties[0].tone, 'unknown');
+    assert.throws(() => decodeResponse('/api/devices/state', { ok:true, active: { hash: version.hash, revision: 1 }, devices: [] }), /формат/);
+});

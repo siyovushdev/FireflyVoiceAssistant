@@ -14,6 +14,7 @@ MIME = {
     '.html': 'text/html; charset=utf-8',
     '.js': 'text/javascript; charset=utf-8',
     '.css': 'text/css; charset=utf-8',
+    '.webmanifest': 'application/manifest+json',
     '.svg': 'image/svg+xml',
     '.png': 'image/png',
     '.woff2': 'font/woff2',
@@ -36,7 +37,7 @@ def read_assets(directory):
         if not isinstance(entry, dict) or set(entry) != {'file', 'sha256'}:
             raise ValueError('Invalid V2 asset entry')
         name, digest = entry['file'], entry['sha256']
-        if not isinstance(name, str) or not re.fullmatch(r'index\.html|assets/[A-Za-z0-9_-]+\.(js|css|svg|png|woff2)', name):
+        if not isinstance(name, str) or not re.fullmatch(r'index\.html|assets/[A-Za-z0-9_-]+\.(js|css|svg|png|woff2|webmanifest)', name):
             raise ValueError('Only index.html and flat hashed assets are allowed')
         if name in files or not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest):
             raise ValueError('Duplicate V2 file or invalid digest')

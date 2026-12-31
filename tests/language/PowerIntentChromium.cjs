@@ -58,15 +58,15 @@ const body = () => js('document.body?.innerText ?? ""');
         await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
         await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 850, deviceScaleFactor: 1, mobile: false });
         await send('Page.navigate', { url: url + '/#/playground' });
-        await until(async () => (await body()).includes('Command Playground'), 'Playground');
+        await until(async () => (await body()).includes('Проверка команд'), 'Playground');
         for (const [text, route, action] of [
             ['вырубай свет на кухне', 'Qwen · определение намерения', 'Выключить'],
             ['включи свет на кухне', 'Правила · знакомая команда', 'Включить'],
             ['не выключай свет на кухне', 'Отклонено до вызова ИИ', null]]) {
             await js(`(() => { const t = document.querySelector('main textarea'); t.value = ${JSON.stringify(text)};
                 t.dispatchEvent(new Event('input', {bubbles:true})); })()`);
-            await until(() => js(`[...document.querySelectorAll('main button')].some(b => b.textContent.trim() === 'Preview' && !b.disabled)`), 'Preview enabled');
-            await js(`[...document.querySelectorAll('main button')].find(b => b.textContent.trim() === 'Preview').click()`);
+            await until(() => js(`[...document.querySelectorAll('main button')].some(b => b.textContent.trim() === 'Понять фразу' && !b.matches(':disabled'))`), 'Preview enabled');
+            await js(`[...document.querySelectorAll('main button')].find(b => b.textContent.trim() === 'Понять фразу').click()`);
             await until(() => js(`document.querySelector('[aria-label="Разбор команды"] strong')?.textContent === ${JSON.stringify(text)}`), 'original phrase visible');
             // Result arrives before Playground's asynchronous configuration
             // refresh finishes. Wait for the visible, fully named result rather
@@ -81,7 +81,8 @@ const body = () => js('document.body?.innerText ?? ""');
             fs.writeFileSync(path.join(output, `preview-${checks.length}.png`), Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
         }
         await js('location.hash = "#/diagnostics"');
-        await until(() => js('!!document.querySelector(\'[aria-label="Разбор команды"]\')'), 'diagnostics trace');
+        await until(() => js(`document.querySelector('main h1')?.textContent === 'Диагностика' &&
+            !!document.querySelector('[aria-label="Разбор команды"]')`), 'diagnostics trace');
         assert.ok((await body()).includes('не выключай свет на кухне'));
         assert.equal(requests.filter(r => r.method !== 'GET' && !r.url.endsWith('/api/test-command')).length, 0);
         assert.ok(requests.filter(r => r.url.endsWith('/api/test-command')).every(r => JSON.parse(r.body).execute === false));

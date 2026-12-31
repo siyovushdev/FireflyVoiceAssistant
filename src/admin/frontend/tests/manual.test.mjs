@@ -13,7 +13,10 @@ function harness() {
         state.calls.push({ path, body, method });
         if (path === '/api/setup/status') return { ok: true, active: state.setupActive, status: 'idle' };
         if (path === '/api/config/validate') return { ok: true, apply_ready: true };
-        if (path === '/api/config/diff') return { ok: true, changes: [] };
+        if (path === '/api/config/diff') {
+            const previous = state[body.base]?.configuration;
+            return { ok: true, changes: previous && JSON.stringify(previous) === JSON.stringify(body.configuration) ? [] : [{ entity: 'example' }] };
+        }
         if (path === '/api/config' && method === 'PUT') {
             assert.equal(body.expected.hash, state.stored.hash);
             state.stored = { ok: true, configuration: clone(body.configuration), revision: 2, hash: 'b'.repeat(64) };
@@ -40,7 +43,7 @@ test('offline runtime retains manual edits and validation while final Apply stay
         calls.push({ path, method });
         if (path === '/api/setup/status') return { ok: true, active: false, status: 'idle' };
         if (path === '/api/config/validate') return { ok: true, valid: true, apply_ready: false, runtime_preflight: 'unavailable' };
-        if (path === '/api/config/diff') return { ok: true, changes: [] };
+        if (path === '/api/config/diff') return { ok: true, changes: [{ entity: 'system' }] };
         throw Error('Unexpected write ' + path);
     };
     const store = createManualStore(api, async path => path === '/api/config' ? stored : { ok: true, active: null }, async () => {});
@@ -76,7 +79,10 @@ test('whole review then explicit CAS Save/Apply uses saved identity; edit invali
 
 test('stale stored or active after review causes zero mutations', async () => {
     for (const key of ['stored', 'active']) {
-        const h = harness(); await h.store.prepare(); h[key] = { ...h[key], hash: 'c'.repeat(64) };
+        const h = harness();
+        await h.store.begin('system'); h.store.task.value.buffer.system.name = 'Новая версия'; await h.store.stage();
+        await h.store.prepare(); assert.equal(h.store.canConfirm.value, true);
+        h[key] = { ...h[key], hash: 'c'.repeat(64) };
         await h.store.confirm(); assert.equal(writes(h).length, 0); assert.ok(h.store.issues.value.length);
     }
 });
@@ -116,7 +122,10 @@ test('power-only template has exactly two actions; command intent pins target; d
 });
 
 test('unaccepted import invalidates review and blocks publication without replacing accepted candidate', async () => {
-    const h = harness(); await h.store.prepare(); const candidate = h.store.candidate.value;
+    const h = harness();
+    await h.store.begin('system'); h.store.task.value.buffer.system.name = 'Новая версия'; await h.store.stage();
+    await h.store.prepare(); const candidate = h.store.candidate.value;
+    assert.equal(h.store.canConfirm.value, true);
     h.store.importBuffer.value = '{"unfinished":'; assert.equal(h.store.canConfirm.value, false);
     await h.store.prepare(); assert.equal(h.store.issues.value[0].code, 'import_pending'); assert.equal(h.store.candidate.value, candidate);
     await h.store.confirm(); assert.equal(writes(h).length, 0);
@@ -125,7 +134,10 @@ test('unaccepted import invalidates review and blocks publication without replac
 });
 
 test('same hash but changed active generation requires another review', async () => {
-    const h = harness(); h.active.generation_id = 1; await h.store.prepare(); h.active = { ...h.active, generation_id: 2 };
+    const h = harness(); h.active.generation_id = 1;
+    await h.store.begin('system'); h.store.task.value.buffer.system.name = 'Изменение'; await h.store.stage();
+    await h.store.prepare(); assert.equal(h.store.canConfirm.value, true);
+    h.active = { ...h.active, generation_id: 2 };
     await h.store.confirm(); assert.equal(writes(h).length, 0); assert.ok(h.store.issues.value.length);
 });
 
@@ -317,4 +329,74 @@ test('inline voice preference uses draft Cancel and exactly one normal Review Sa
     await h.store.prepare(); assert.equal(writes(h).length, 0); await h.store.confirm();
     assert.equal(writes(h).length, 2); assert.equal(h.active.configuration.system.voice_input.inline_commands, true);
     assert.deepEqual(h.active.configuration.system.voice_dialogue, original.system.voice_dialogue);
+});
+
+test('an unchanged plan cannot create a revision or apply the current configuration', async () => {
+    const h = harness();
+    await h.store.begin('device', fixture.devices[0].id);
+    assert.equal(h.store.taskChanged.value, false);
+    await h.store.stage();
+    assert.equal(h.store.dirty.value, false, 'opening a device must not stage metadata defaults');
+    await h.store.prepare();
+    assert.equal(h.store.review.value.mode, 'unchanged');
+    assert.equal(h.store.canConfirm.value, false);
+    await h.store.confirm();
+    assert.equal(writes(h).length, 0);
+});
+
+test('failed activation may be reviewed again and activated without a duplicate save', async () => {
+    const h = harness(); h.failApply = true;
+    await h.store.begin('system'); h.store.task.value.buffer.system.name = 'После ремонта';
+    await h.store.stage(); await h.store.prepare(); await h.store.confirm();
+    assert.notEqual(h.stored.hash, h.active.hash);
+    h.failApply = false;
+    await h.store.prepare();
+    assert.equal(h.store.review.value.mode, 'activate');
+    assert.equal(h.store.changes.value.length, 0);
+    assert.equal(h.store.activeChanges.value.length, 1);
+    assert.equal(h.store.canConfirm.value, true);
+    await h.store.confirm();
+    assert.deepEqual(writes(h).map(x => x.path), ['/api/config', '/api/config/apply', '/api/config/apply']);
+    assert.equal(h.active.revision, 2);
+    assert.equal(h.active.hash, h.stored.hash);
+});
+
+test('pending activation checks both versions and never bypasses active setup', async () => {
+    for (const change of ['active', 'stored', 'setup']) {
+        const h = harness();
+        h.active.hash = 'f'.repeat(64);
+        await h.store.prepare(); assert.equal(h.store.canConfirm.value, true);
+        if (change === 'setup') h.setupActive = true;
+        else h[change] = { ...h[change], revision: 3 };
+        await h.store.confirm();
+        assert.equal(writes(h).length, 0);
+        assert.ok(h.store.issues.value.length);
+    }
+});
+
+test('new device inherits an existing zone only, edits track user input, cancel keeps the plan clean', async () => {
+    const h = harness();
+    const id = fixture.rooms[0].id;
+    for (const requested of [id, 'removed', '', 'none']) {
+        await h.store.begin('device', '', undefined, requested);
+        const device = h.store.task.value.buffer.devices.at(-1);
+        assert.equal(device.room_id, requested === id ? id : null);
+        assert.equal(h.store.taskChanged.value, false);
+        device.name = 'Свет'; assert.equal(h.store.taskChanged.value, true);
+        device.name = ''; assert.equal(h.store.taskChanged.value, false);
+        h.store.cancel();
+        assert.equal(h.store.dirty.value, false);
+    }
+});
+
+test('editing a setup proposal cannot stage it if the session has ended in the meantime', async () => {
+    const h = harness(); h.setupActive = true;
+    const proposal = clone(fixture); proposal.system.name = 'Тест';
+    h.store.connectSetup({ owns: () => true, ready: edit => edit === proposal });
+    await h.store.begin('system', '', proposal);
+    assert.equal(h.store.task.value.buffer.system.name, 'Тест');
+    h.setupActive = false;
+    assert.equal(await h.store.stage(), false);
+    assert.equal(h.store.candidate.value.system.name, fixture.system.name);
+    assert.equal(writes(h).length, 0);
 });

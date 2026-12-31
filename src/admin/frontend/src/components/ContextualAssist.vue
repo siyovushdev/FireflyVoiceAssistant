@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { shallowRef } from 'vue';
 import { adminRequest } from '../api/admin.js';
-import { applyLanguage } from '../adapters/setup.js';
+import { applyLanguage, discardLanguage } from '../adapters/setup.js';
 import { clone } from '../adapters/editing.js';
 import { manual } from '../stores/manual.js';
 import { setupBusy, owned, transitioning, startSetup } from '../stores/setup.js';
 import type { WireObject } from '../types/wire.js';
 const props = defineProps<{ entity: WireObject; kind: 'location' | 'device' | 'action' }>();
-const checkpoint = ref<WireObject | null>(null), proposed = ref(false);
+const checkpoint = shallowRef<{ before: WireObject; suggested: WireObject } | null>(null);
 async function suggest(schema = false) {
     if (!owned.value || transitioning.value) return;
     await manual.run(async () => {
@@ -31,11 +31,36 @@ async function suggest(schema = false) {
             suggestion = result.suggestion;
         }
         if (manual.task.value !== task || fingerprint !== JSON.stringify(task.buffer)) throw Error('Форма изменилась. AI-предложение устарело и не вставлено.');
-        checkpoint.value = original;
-        Object.assign(props.entity, schema ? { ...original, description: suggestion.description, parameters: suggestion.parameters, assignments: suggestion.assignments, speech_aliases: suggestion.speech_aliases } : applyLanguage(original, suggestion, props.kind));
-        proposed.value = true;
+        const suggested = schema ? { ...original, description: suggestion.description, parameters: suggestion.parameters, assignments: suggestion.assignments, speech_aliases: suggestion.speech_aliases } : applyLanguage(original, suggestion, props.kind);
+        checkpoint.value = { before: original, suggested: clone(suggested) };
+        Object.assign(props.entity, suggested);
     }, 'ai');
 }
-function discard() { if (checkpoint.value) Object.assign(props.entity, clone(checkpoint.value)); checkpoint.value = null; proposed.value = false; }
+function discard() {
+    if (!checkpoint.value) return;
+    const { before, suggested } = checkpoint.value;
+    const restored = discardLanguage(props.entity, before, suggested);
+    for (const key of Object.keys(suggested)) if (!Object.hasOwn(restored, key)) Reflect.deleteProperty(props.entity, key);
+    Object.assign(props.entity, restored);
+    checkpoint.value = null;
+}
 </script>
-<template><section class="form-section ai-assist"><p v-if="!owned">Для подсказок ИИ начните сессию настройки. <button type="button" :disabled="setupBusy" @click="startSetup()">Начать настройку</button>. Ручные поля работают без AI.</p><button type="button" :disabled="!owned || transitioning || manual.busy.value || proposed" @click="suggest()">✨ Заполнить с AI</button><button v-if="kind === 'action'" type="button" :disabled="!owned || transitioning || manual.busy.value || proposed" @click="suggest(true)">Предложить схему действия с AI</button><template v-if="proposed"><p class="notice">✨ Предложено AI — проверьте перед добавлением. Значения можно редактировать; возможности устройства сохранены.</p><button type="button" @click="proposed = false; checkpoint = null">Принять AI-поля</button><button type="button" @click="discard">Отказаться от AI-полей</button></template></section></template>
+<template>
+    <section class="form-section ai-assist">
+        <template v-if="!owned">
+            <p>Для подсказок ИИ начните настройку. На это время голосовые команды встанут на паузу.</p>
+            <button type="button" :disabled="setupBusy" @click="startSetup()">Начать настройку</button>
+        </template>
+        <div v-else class="inline-actions">
+            <button type="button" :disabled="transitioning || manual.busy.value || !!checkpoint" @click="suggest()">✨ Заполнить с AI</button>
+            <button v-if="kind === 'action'" type="button" :disabled="transitioning || manual.busy.value || !!checkpoint" @click="suggest(true)">Предложить схему действия с AI</button>
+        </div>
+        <template v-if="checkpoint">
+            <p class="notice">✨ Предложено AI. Проверьте поля и при необходимости поправьте их. При отказе ваши правки сохранятся.</p>
+            <div class="inline-actions">
+                <button type="button" @click="checkpoint = null">Принять AI-поля</button>
+                <button type="button" @click="discard">Отказаться от AI-полей</button>
+            </div>
+        </template>
+    </section>
+</template>

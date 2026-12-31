@@ -61,11 +61,13 @@ test('manual review/CAS Save/Apply/verify retain one operation and reject double
             calls.push(path);
             if (path === '/api/setup/status') return { ok:true, active:false };
             if (path === '/api/config/validate') return { ok:true, apply_ready:true };
-            if (path === '/api/config/diff') return { ok:true };
+            if (path === '/api/config/diff') return { ok:true, changes:[{entity:'system'}] };
             if (path === '/api/config') { await savedGate.promise; return stored = {...stored, hash:'new', revision:2}; }
             if (path === '/api/config/apply') { await applyGate.promise; if (failure) throw Error('apply failed'); active=stored; applied=true; return {ok:true}; }
             throw Error(path);
         }, async path => { if (path === '/api/config') return stored; if (applied) await verifyGate.promise; return {ok:true, active}; }, async () => {});
+        await store.begin('system'); store.task.value.buffer.system.name = 'Edited';
+        await store.stage();
         await store.prepare(); const request = store.confirm();
         assert.equal(store.busy.value, true); assert.equal(store.canConfirm.value, false);
         await store.confirm(); await delay(280);

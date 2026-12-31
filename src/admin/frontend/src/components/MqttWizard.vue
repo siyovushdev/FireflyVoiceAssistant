@@ -10,7 +10,7 @@ import TaskErrors from './forms/TaskErrors.vue';
 import { adminRequest, issuesOf, type Issue } from '../api/admin.js';
 import { mqttProbeFingerprint, mqttProbeConfirmed } from '../adapters/mqttProbe.js';
 
-const emit = defineEmits<{ ready: []; back: [] }>();
+const emit = defineEmits<{ cancel: []; ready: []; back: [] }>();
 const task = manual.task.value!;
 const config = task.buffer;
 const initialId = task.id.startsWith('@') ? task.id.slice(1) :
@@ -482,7 +482,7 @@ async function finish() {
   </div>
   <div class="wizard-footer"><TaskErrors :issues="[...issues, ...manual.issues.value]" />
     <div class="inline-actions">
-      <button type="button" @click="manual.cancel()">Отмена</button>
+      <button type="button" @click="emit('cancel')">Отмена</button>
       <button v-if="step > 1" type="button" @click="step--; issues = []">Назад</button>
       <button v-if="step < 4" type="button" class="primary" @click="next">Далее</button>
       <button v-if="step === 4" type="button" class="primary" :disabled="manual.busy.value" @click="finish">В общий Review (без Apply)</button>

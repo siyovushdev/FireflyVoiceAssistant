@@ -1,7 +1,8 @@
-import type { ActionDto, CatalogDto, ConfigurationDto, DeviceDto, DeviceStateDto, PropertyDto, StatesDto } from '../types/wire.js';
+import type { Identity, ActionDto, CatalogDto, ConfigurationDto, DeviceDto, DeviceStateDto, PropertyDto, Scalar, StatesDto } from '../types/wire.js';
+import { connectionEndpoint } from './editing.js';
 
 export interface ZoneView { readonly id: string; readonly name: string; readonly parentId: string | null; readonly description: string; readonly path: string; readonly deviceCount: number }
-export interface PropertyView { readonly id: string; readonly name: string; readonly value: string; readonly label: string; readonly tone: string; readonly stale: boolean; readonly timestamp: number | null; readonly observationAge: number | null; readonly lastObserved: string | null }
+export interface PropertyView { readonly id: string; readonly name: string; readonly value: string; readonly confirmedValue: Scalar | null; readonly unobserved: boolean; readonly label: string; readonly tone: string; readonly stale: boolean; readonly timestamp: number | null; readonly observationAge: number | null; readonly lastObserved: string | null }
 export interface DeviceView {
     readonly id: string; readonly name: string; readonly locationId: string | null; readonly location: string;
     readonly enabled: boolean; readonly description: string; readonly actions: readonly ActionDto[];
@@ -10,7 +11,7 @@ export interface DeviceView {
     readonly availability: 'online' | 'offline' | 'unknown'; readonly availabilityReason: string;
     readonly lastObservation: number | null; readonly observationAge: number | null;
 }
-export function sameGeneration(a: CatalogDto | null | undefined, b: CatalogDto | null | undefined): boolean {
+export function sameGeneration(a: Identity | null | undefined, b: Identity | null | undefined): boolean {
     return !!a && !!b && a.hash === b.hash && a.revision === b.revision && a.generation_id === b.generation_id;
 }
 export function zones(config: ConfigurationDto): ZoneView[] {
@@ -32,6 +33,9 @@ function propertyView(id: string, name: string, unit: string, property?: Propert
     const historical = property?.last_observed_value != null;
     const value = known ? display(property.value) : historical ? display(property.last_observed_value) : '—';
     return { id, name, value,
+        confirmedValue: property?.knowledge === 'confirmed' && !property.stale ? property.value : null,
+        // A missing snapshot, old reading or generation mismatch is not an explicit unknown.
+        unobserved: property?.knowledge === 'unknown' && property.stale === false && !historical,
         label: !known ? historical ? 'Последнее известное · сейчас не подтверждено' : 'Состояние неизвестно' : property.knowledge === 'predicted' ? 'Ожидается · не подтверждено' : property.stale ? 'Последнее известное · данные устарели' : 'Подтверждено устройством',
         tone: !known ? historical ? 'stale' : 'unknown' : property.stale ? 'stale' : property.knowledge,
         stale: (!known && historical) || (property?.stale ?? false),
@@ -55,6 +59,8 @@ export function devices(config: ConfigurationDto, active: CatalogDto | null, sta
         const bindings = config.bindings.filter(binding => binding.target_id === device.id && usable.some(action => action.id === binding.action_id));
         const configured = bindings.length;
         const connectionIds = new Set(bindings.map(binding => binding.connection_id).filter(Boolean));
+        const observation = config.observations?.find(item => item.target_id === device.id);
+        if (observation) connectionIds.add(observation.connection_id);
         const connectionNames = (config.connections ?? []).filter(connection => connectionIds.has(connection.id))
             .map(connection => connection.name + (connection.enabled ? '' : ' · отключено'));
         if (bindings.some(binding => !binding.connection_id)) connectionNames.push('HTTP · отдельный адрес');
@@ -63,7 +69,7 @@ export function devices(config: ConfigurationDto, active: CatalogDto | null, sta
             enabled: device.enabled, description: device.metadata?.description ?? '', actions,
             properties: properties(device, evidence),
             connection: configured === 0 ? 'Подключение не настроено' : `Настроено действий: ${configured} из ${usable.length}`,
-            connectionNames, endpoints: [...(config.connections ?? []).filter(c => connectionIds.has(c.id)).map(c => (c.http?.base_url ?? '') + (c.http?.base_path ?? '')), ...bindings.filter(b => b.http?.url).map(b => b.http!.url!)], observation: (config.observations ?? []).some(item => item.target_id === device.id),
+            connectionNames, endpoints: [...(config.connections ?? []).filter(c => connectionIds.has(c.id)).map(connectionEndpoint), ...bindings.filter(b => b.http?.url).map(b => b.http!.url!)], observation: !!observation,
             reachability: evidence?.connectivity === 'reachable' ? 'Последний обмен успешен' : evidence?.connectivity === 'unreachable' ? 'Последняя попытка связи неуспешна' : 'Связь не проверена',
             lastSuccess: evidence?.last_success_at_ms ?? null,
             availability: evidence?.availability ?? 'unknown', availabilityReason: evidence?.availability_reason ?? 'no_observation',

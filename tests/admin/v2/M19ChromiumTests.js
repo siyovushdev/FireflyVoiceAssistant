@@ -67,7 +67,11 @@ async function screenshot(name) {
     const r = await send('Page.captureScreenshot', { format:'png', captureBeyondViewport:!await js('!!document.querySelector("dialog[open]")') }); fs.writeFileSync(path.join(artifacts, name + '.png'), Buffer.from(r.data, 'base64'));
 }
 async function navigate(fragment) { await js(`location.hash = ${JSON.stringify('#/' + fragment)}`); await delay(100); }
-async function refresh() { await click('Обновить данные ↻', 'main .page-heading'); await until(() => js('!document.querySelector("button.refresh").disabled'), 'refresh done'); }
+async function refresh() {
+    await until(() => js('!!document.querySelector("header button.refresh:not(:disabled)")'), 'refresh available');
+    await js('document.querySelector("header button.refresh").click()');
+    await until(() => js('!!document.querySelector("header button.refresh:not(:disabled)")'), 'refresh done');
+}
 async function start(store, control, fixtureEnv = {}) {
     output = '';
     server = spawn(app, ['--store', store, '--init-config', path.join(root, 'config/empty-home.json'), '--runtime-worker', worker, '--admin-port', '0'], { stdio:['ignore','pipe',log], env:{...process.env, FIREFLY_M19_VOICE_CONTROL:control, ...fixtureEnv} });
@@ -117,7 +121,7 @@ async function rejectedOwnerProfile() {
     assert.equal(hardware.length, io);
     await screenshot('owner-profile-rejected-warning');
     await click('Отклонить');
-    await click('Завершить настройку без Apply');
+    await click('Завершить без применения');
     await until(async () => !(await api('/api/setup/status')).active, 'negative setup cancelled');
     assert.equal((await api('/api/config')).hash, original.hash);
     assert.equal(hardware.length, io);
@@ -158,13 +162,13 @@ async function scenario(noZone) {
     await screenshot(name + '-02-proposal'); await accepted();
     assert.equal((await api('/api/config')).hash, original.hash); assert.equal(hardware.length, firstHardware);
     // Cancel saves a private draft; the same browser restores its accepted plan.
-    await click('Завершить настройку без Apply'); await until(async () => !(await api('/api/setup/status')).active, 'cancel restores runtime');
+    await click('Завершить без применения'); await until(async () => !(await api('/api/setup/status')).active, 'cancel restores runtime');
     assert.equal((await api('/api/config')).hash, original.hash); assert.equal(hardware.length, firstHardware);
     await click('Восстановить серверный черновик');
     await until(() => js('!!document.querySelector(".setup-fields") && !document.querySelector(".setup-fields").disabled'), 'accepted draft resumed');
     assert.deepEqual((await api('/api/setup/status')).configuration, semantic);
     assert.equal((await api('/api/config')).hash, original.hash);
-    await click('Настроить подключение: Лампа');
+    await click('Точные HTTP-параметры: Лампа');
     await select('Общее подключение:', 'Создать отдельное подключение для выбранного устройства');
     await ask('Подключи лампу'); assert.match(await text(), /Какой адрес и протокол/);
     const endpoint = `http://127.0.0.1:${mock.address().port}`;
@@ -180,7 +184,7 @@ async function scenario(noZone) {
     await screenshot(name + '-04-actions'); await click('Далее');
     assert.equal(await js('[...document.querySelectorAll("dialog label")].find(n => n.textContent.startsWith("Top-level поле ответа")).querySelector("input").value'), 'on');
     await screenshot(name + '-05-observe'); await click('Далее'); await click('Сохранить и применить');
-    await until(() => js('[...document.querySelectorAll("dialog button")].some(n => n.textContent === "Подтвердить применение" && !n.disabled)'), 'one final review');
+    await until(() => js('[...document.querySelectorAll("dialog button")].some(n => n.textContent.trim() === "Подтвердить применение" && !n.disabled)'), 'one final review');
     const reviewText = await js('document.querySelector("dialog").innerText');
     for (const pattern of [/Лампа/, /Обращения: лампа; лампу/, /POST http:\/\/127\.0\.0\.1:/, /on = Да/, /on = Нет/, /GET http:\/\/127\.0\.0\.1:/, /on → Питание/]) assert.match(reviewText, pattern);
     assert.equal((await api('/api/config')).hash, original.hash); assert.equal(hardware.length, firstHardware);
@@ -234,7 +238,7 @@ async function scenario(noZone) {
     for (const mode of ['malformed','wrong_type','unavailable']) {
         fault = mode; const before = await stateOf(), count = hardware.length;
         await click('Прочитать состояние', '.operational'); await until(async () => (await text()).includes('Чтение не подтвердило состояние'), 'visible Observe failure ' + mode);
-        await until(() => js('![...document.querySelectorAll(".operational button")].find(n => n.textContent === "Прочитать состояние").disabled'), 'read completed');
+        await until(() => js('![...document.querySelectorAll(".operational button")].find(n => n.textContent.trim() === "Прочитать состояние").disabled'), 'read completed');
         assert.equal(hardware.length, count + 1); assert.equal(hardware.at(-1).method, 'GET'); assert.deepEqual(await stateOf(), before);
         failures.push({ mode, message:await js('document.querySelector(".operational").innerText') });
     }
@@ -303,7 +307,7 @@ async function controlledScenario() {
     assert.equal(semantic.devices[0].state[0].type,'boolean');
     assert.deepEqual(semantic.actions.map(a=>a.assignments[0].value).sort(),[false,true]);
     assert.equal((await rows()).length,0); event('AI_PASS',{semantic}); if (live && remote.config) await remote.call('ai-pass'); await screenshot('controlled-ai-proposal'); await accepted();
-    await click('Настроить подключение: Лампа');
+    await click('Точные HTTP-параметры: Лампа');
     await select('Общее подключение:', 'Создать отдельное подключение для выбранного устройства');
     await ask('Подключи лампу');
     const endpoint=remote.config?remote.config.mockUrl:live?liveMockUrl:`http://127.0.0.1:${mock.address().port}`;
@@ -311,7 +315,7 @@ async function controlledScenario() {
     await click('Проверить доступность');await until(async()=>(await text()).includes('TCP доступен'),'TCP only probe');assert.equal((await rows()).length,0);
     await click('Изменить: Подключение');await until(()=>js('!!document.querySelector("dialog .wizard")'),'wizard');
     await click('HTTP / REST →');await click('Далее');await click('Далее');await click('Далее');await click('Сохранить и применить');
-    await until(()=>js('[...document.querySelectorAll("dialog button")].some(n=>n.textContent === "Подтвердить применение"&&!n.disabled)'),'review');
+    await until(()=>js('[...document.querySelectorAll("dialog button")].some(n=>n.textContent.trim() === "Подтвердить применение"&&!n.disabled)'),'review');
     const reviewText=await js('document.querySelector("dialog").innerText');
     for(const pattern of [/Лампа/,/лампа; лампу/,/POST http:\/\/127\.0\.0\.1:/,/on = Да/,/on = Нет/,/GET http:\/\/127\.0\.0\.1:/,/on → Питание/]) assert.match(reviewText,pattern);
     assert.equal((await api('/api/config')).hash,original.hash);assert.equal((await rows()).length,0);await screenshot('controlled-review');event('review_pass');

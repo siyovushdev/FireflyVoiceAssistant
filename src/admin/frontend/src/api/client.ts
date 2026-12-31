@@ -54,12 +54,17 @@ function catalog(value: unknown): void {
     if (config.connections !== undefined) list(config.connections, item => { object(item); entity(item); boolean(item.enabled); string(item.type); });
     if (config.observations !== undefined) list(config.observations, item => { object(item); string(item.target_id); string(item.connection_id); });
 }
-function active(value: unknown): void { if (value !== null) catalog(value); }
+function observationIdentity(value: unknown): void {
+    if (value === null) return;
+    object(value);
+    if (value.configuration !== undefined) catalog(value);
+    else { identity(value); number(value.generation_id); }
+}
 export function decodeResponse<P extends ReadEndpoint>(path: P, value: unknown): ApiResponses[P] {
     object(value);
     if (value.ok !== true) throw new ApiError('Firefly не смог предоставить данные. Попробуйте обновить страницу.', 'api_rejected');
     if (path === '/api/config') catalog(value);
-    if (path === '/api/config/active') active(value.active);
+    if (path === '/api/config/active' && value.active !== null) catalog(value.active);
     if (path === '/api/status') {
         boolean(value.runtime_ready); boolean(value.runtime_busy); boolean(value.needs_apply);
         if (value.active !== null) identity(value.active);
@@ -81,7 +86,7 @@ export function decodeResponse<P extends ReadEndpoint>(path: P, value: unknown):
         }
     }
     if (path === '/api/devices/state') {
-        active(value.active);
+        observationIdentity(value.active);
         list(value.devices, item => {
             object(item); string(item.targetId); string(item.connectivity);
             nullableNumber(item.last_success_at_ms); nullableNumber(item.last_failure_at_ms); object(item.properties);
@@ -103,7 +108,7 @@ export function decodeResponse<P extends ReadEndpoint>(path: P, value: unknown):
         });
     }
     if (path === '/api/executions') {
-        active(value.active);
+        observationIdentity(value.active);
         list(value.executions, item => {
             object(item); number(item.sequence); number(item.generation_id); number(item.timestamp_ms); string(item.source);
             object(item.execution); string(item.execution.targetId); string(item.execution.actionId);
@@ -124,7 +129,8 @@ export async function readApi<P extends ReadEndpoint>(path: P): Promise<ApiRespo
     // Deliberately no generic method/body API in B1.
     const allowed: readonly string[] = ['/api/status', '/api/config', '/api/config/active', '/api/devices/state', '/api/executions'];
     if (!allowed.includes(path)) throw new ApiError('Этот запрос недоступен в режиме просмотра.', 'not_read_only');
-    const response = await queued(() => fetch(path, { method: 'GET', cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(10000) }));
+    const compact = path === '/api/devices/state' || path === '/api/executions';
+    const response = await queued(() => fetch(path, { method: 'GET', headers: compact ? { 'X-Firefly-View': 'compact' } : undefined, cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(10000) }));
     if (!response.ok) throw new ApiError(`Данные Firefly недоступны (HTTP ${response.status}).`, `http_${response.status}`);
     return decodeResponse(path, await response.json());
 }

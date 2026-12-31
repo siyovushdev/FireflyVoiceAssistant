@@ -105,6 +105,22 @@ export function applyLanguage(entity: WireObject, suggestion: WireObject, kind: 
     return next;
 }
 
+// Discard only untouched suggestions. Nested metadata and speech fields
+// can be edited independently while the suggestion is on screen.
+export function discardLanguage(current: WireObject, before: WireObject, suggested: WireObject): WireObject {
+    const next = clone(current);
+    for (const [field, value] of Object.entries(suggested)) {
+        if (equal(before[field], value)) continue;
+        if (equal(current[field], value)) {
+            if (Object.hasOwn(before, field)) next[field] = before[field];
+            else delete next[field];
+        } else if ((field === 'metadata' || field === 'speech') && current[field] && value) {
+            next[field] = discardLanguage(current[field] as WireObject, (before[field] ?? {}) as WireObject, value as WireObject);
+        }
+    }
+    return next;
+}
+
 export function setupChanges(before: ConfigurationDto, after: ConfigurationDto) {
     return readableDiff(before, after).map(change => {
         const id = (change.after as { id?: string } | undefined)?.id;

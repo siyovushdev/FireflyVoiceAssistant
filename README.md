@@ -6,7 +6,7 @@ Start with the [architecture](docs/architecture.md), [build and isolated tests](
 
 ## Current source
 
-[Настройки ИИ](docs/cloud-models.md) lets you choose a model independently for commands and AI Setup. Both start on Firefly. Enable **Поручать ИИ разбор каждой команды** to have the chosen model handle familiar requests as well as groups such as «погаси свет везде, кроме спальни». Use **Preview** to check the selected actions without sending them. Optional cloud profiles include OpenAI, Claude, Gemini, DeepSeek, Qwen, YandexGPT and GigaChat. They require a [cloud-enabled build](docs/build-and-test.md#optional-cloud-models) and a private settings directory.
+[Настройки ИИ](docs/cloud-models.md) lets you choose a model independently for commands and AI Setup. Both start on Firefly. Enable **Поручать ИИ разбор каждой команды** to have the chosen model handle familiar requests as well as groups such as «погаси свет везде, кроме спальни». Use **Понять фразу** to check the selected actions without sending them. Optional cloud profiles include OpenAI, Claude, Gemini, DeepSeek, Qwen, YandexGPT and GigaChat. They require a [cloud-enabled build](docs/build-and-test.md#optional-cloud-models) and a private settings directory.
 
 | Transport | Commands and independent state | Build |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ M19 remains **PARTIAL_PASS**. Real Admin4096 Setup/Apply, instrumented voice ON 
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080 firefly@192.168.68.111
 ```
 
-Keep the tunnel open and visit `http://127.0.0.1:18080/`. Browsing does not pause voice. Starting **AI Настройка** pauses command processing. Local Setup temporarily transfers resources to Admin Qwen. **Завершить настройку без Apply** restores Runtime without applying the draft. **Сохранить и применить** changes the active configuration. Do not use production as an offline test backend.
+Keep the tunnel open and visit `http://127.0.0.1:18080/`. See the [guide to the four sections](docs/web-admin.md). Browsing does not pause voice. **Настройка → Начать настройку** pauses commands and temporarily transfers resources to Admin Qwen for local Setup. **Завершить без применения** restores Runtime. Review the plan with **Проверить изменения** before **Подтвердить применение** changes the active configuration. Do not use production as an offline test backend.
 
 For live Vue edits on the PC and incremental builds on the development board, see [Быстрые изменения на Firefly](docs/firefly-development.md). For board-level recovery after a system freeze, see [Аппаратный Watchdog на RK3588S](docs/rk3588s-watchdog.md).
 

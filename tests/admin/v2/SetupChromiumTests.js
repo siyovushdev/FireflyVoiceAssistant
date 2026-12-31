@@ -24,7 +24,7 @@ async function text() { return js('document.body?.innerText ?? ""'); }
 async function reloadPage() { await js('window.testReloadPending = true'); await send('Page.reload'); await until(() => js('!window.testReloadPending && document.readyState === \"complete\"'), 'new document loaded'); }
 // DOM control events; never access Vue internals or assign a configuration candidate.
 async function click(label, scope = '') {
-    const lookup = `const root = (${JSON.stringify(scope)} ? document.querySelector(${JSON.stringify(scope)}) : null) || document.querySelector('dialog[open]') || document.querySelector('main'); const node = [...root.querySelectorAll('button,a')].find(n => n.textContent.trim().replace(/\\s*↗$/, '') === ${JSON.stringify(label)} && n.getClientRects().length && !n.matches(':disabled'));`;
+    const lookup = `const root = (${JSON.stringify(scope)} ? document.querySelector(${JSON.stringify(scope)}) : null) || document.querySelector('dialog[open]') || document.querySelector('main'); const node = [...root.querySelectorAll('button,a,summary')].find(n => n.textContent.trim().replace(/\\s*↗$/, '') === ${JSON.stringify(label)} && n.getClientRects().length && !n.matches(':disabled'));`;
     await until(() => js(`(() => { ${lookup} return !!node; })()`), 'visible enabled control ' + label);
     await js(`(() => { ${lookup} node.scrollIntoView({block:'center'}); node.click(); })()`); await delay(80);
 }
@@ -50,14 +50,28 @@ async function insertRaw(text) {
 }
 async function select(label, option, scope = '') { await js(`(() => { const root = (${JSON.stringify(scope)} ? document.querySelector(${JSON.stringify(scope)}) : null) || document.querySelector('dialog[open]') || document.querySelector('main'); const node = [...root.querySelectorAll('label')].find(n => n.textContent.trim().startsWith(${JSON.stringify(label)}))?.querySelector('select'); const value = [...node.options].find(o => o.textContent.trim() === ${JSON.stringify(option)})?.value; if (value === undefined) throw Error('Option missing: ' + ${JSON.stringify(option)}); node.value = value; node.dispatchEvent(new Event('change', {bubbles:true})); })()`); await delay(50); }
 async function check(label) { await js(`(() => { const node = [...document.querySelectorAll('dialog[open] label')].find(n => n.textContent.trim().replace(/\\s*↗$/, '') === ${JSON.stringify(label)})?.querySelector('input[type=checkbox]'); if (!node) throw Error('Checkbox missing'); node.click(); })()`); }
-async function route(name) { await js(`document.querySelector('nav a[href$="#/${name}"]').click()`); await until(() => js(`location.hash === '#/${name}'`), name); }
+async function route(name) {
+    if (name === 'zones') await route('devices');
+    if (['connections', 'advanced'].includes(name)) await route('system');
+    const selector = 'a[href$="#/' + name + '"]';
+    await until(() => js('!!document.querySelector(' + JSON.stringify(selector) + ')?.getClientRects().length'), 'link to ' + name);
+    await js('document.querySelector(' + JSON.stringify(selector) + ').click()');
+    await until(() => js('location.hash === ' + JSON.stringify('#/' + name)), name);
+}
 async function ready() { await until(() => js('!document.querySelector("dialog[open] fieldset:disabled")'), 'idle task'); }
 async function stage() { await click('Добавить в план'); await until(() => js('!document.querySelector("dialog[open]")'), 'task staged'); }
-async function review() { await click('Сохранить и применить', 'main .manual-toolbar'); await until(() => js('[...document.querySelectorAll("dialog[open] button")].some(b => b.textContent.trim() === "Подтвердить применение" && !b.disabled)'), 'review ready'); }
+async function review() { await click('Проверить изменения', 'main .manual-toolbar'); await until(() => js('[...document.querySelectorAll("dialog[open] button")].some(b => b.textContent.trim() === "Подтвердить применение" && !b.disabled)'), 'review ready'); }
 async function apply() { await click('Подтвердить применение'); await until(async () => (await text()).includes('Изменения применены. Активная версия проверена.'), 'applied'); await until(() => js('[...document.querySelectorAll("dialog[open] button")].some(b => b.textContent.trim() === "Назад к плану" && !b.disabled)'), 'post-Apply refresh'); await click('Назад к плану'); }
 async function planDevice(name, button) { await js(`(() => { const row = [...document.querySelectorAll('main .panel .inline-actions')].find(n => n.querySelector('strong')?.textContent === ${JSON.stringify(name)}); const b = [...row.querySelectorAll('button')].find(n => n.textContent === ${JSON.stringify(button)}); b.click(); })()`); await until(() => js('!!document.querySelector("dialog[open]")'), 'device task'); }
 async function api(endpoint) { const r = await fetch(url + endpoint); assert.equal(r.status, 200); return r.json(); }
 async function screenshot(name) { const r = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true }); fs.writeFileSync(path.join(artifacts, name + '.png'), Buffer.from(r.data, 'base64')); }
+async function checkViewports(page) {
+    for (const [width, height] of [[390,844],[800,600],[1280,800]]) {
+        await send('Emulation.setDeviceMetricsOverride', { width,height,deviceScaleFactor:1,mobile:false });
+        assert.ok(await js('document.documentElement.scrollWidth <= innerWidth + 2'), page + ' fits ' + width + 'px');
+        await screenshot(page + '-' + width);
+    }
+}
 (async () => {
     await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
     const endpoint = `http://127.0.0.1:${mock.address().port}`;
@@ -84,6 +98,8 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     await route('setup');
     assert.equal(requests.filter(r => r.url.endsWith('/api/setup/start')).length, 0, 'opening setup never starts ownership');
     assert.equal((await api('/api/setup/status')).active, false);
+    await until(async () => (await text()).includes('Голосовые команды встанут на паузу'), 'warning before ownership');
+    await checkViewports('setup-introduction');
     await click('Начать настройку'); await until(async () => (await api('/api/setup/status')).active, 'setup active');
     await until(() => js('!!JSON.parse(sessionStorage.getItem("firefly-v2-setup-owner") || "{}").token'), 'owner persisted before entry finishes');
     const entryToken = await js('JSON.parse(sessionStorage.getItem("firefly-v2-setup-owner")).token');
@@ -112,8 +128,14 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     assert.equal((await api('/api/config')).hash,before.hash);
     assert.equal(hardware.length,0);
     assert.equal(requests.filter(r=>r.url.endsWith('/api/setup/apply')).length,0);
+    assert.ok(await js('!document.querySelector(".setup-screen textarea").matches(":disabled")'), 'typing during model preparation');
+    await fill('Ваша просьба', 'Добавь свет в коридоре');
+    const released = Date.now();
     fs.unlinkSync(entryGate);
-    await until(() => js('!!document.querySelector(".setup-fields") && !document.querySelector(".setup-fields").disabled'), 'automatic entry completion');
+    await until(() => js('!!document.querySelector(".setup-fields") && !document.querySelector(".setup-fields").disabled'), 'automatic entry completion', 1500);
+    const entryReadyMs = Date.now() - released;
+    console.log('Ready after releasing the preparation gate in ' + entryReadyMs + ' ms');
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), 'Добавь свет в коридоре');
     async function ask(value) { await until(() => js('[...document.querySelectorAll("main label")].some(l => l.textContent.startsWith("Ваша просьба") && l.getClientRects().length)'), 'composer ready'); await fill('Ваша просьба', value); await click('Отправить'); await until(() => js('document.querySelector(".setup-fields").getAttribute("aria-busy") === "false"'), 'AI done'); await delay(150); }
     async function proposal() { await until(() => js('!!document.querySelector(".proposal-card")'), 'proposal card'); }
     async function accept(physical = false) { await click(physical ? 'Принять подключение в план' : 'Принять в план'); await until(() => js('!document.querySelector(".proposal-card")'), 'proposal accepted'); }
@@ -149,12 +171,12 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     await until(() => js('document.querySelector("[data-testid=setup-planning-progress]")?.textContent.includes("шаг")'), 'real phase/step progress');
     assert.ok(await js('document.querySelector(".setup-screen form button[type=submit]").disabled'),'send disabled during real pending request');
     assert.match(await js('document.querySelector(".setup-screen form button[type=submit]").textContent'),/ИИ обрабатывает/);
-    assert.match(await js('document.querySelector("[data-testid=setup-send-feedback]").textContent'),/обрабатывается AI/);
+    assert.match(await js('document.querySelector("[data-testid=setup-send-feedback]").textContent'),/обрабатывается ИИ/);
     const pendingMessages=requests.filter(r=>r.url.endsWith('/api/setup/message')).length;
     await js('document.querySelector(".setup-screen form button[type=submit]").click()');await delay(150);
     assert.equal(requests.filter(r=>r.url.endsWith('/api/setup/message')).length,pendingMessages,'disabled duplicate click creates no request');
     await screenshot('prompt-processing');
-    await click('Завершить настройку без Apply');
+    await click('Завершить без применения');
     await until(async () => (await api('/api/setup/status')).status === 'cancel_pending','cancel reaches server while model is held');
     assert.match(await text(),/Остановка запрошена/);await screenshot('cooperative-cancel');
     fs.unlinkSync(messageGate);
@@ -196,14 +218,38 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     assert.deepEqual(draft.rooms[0].speech, { mentions:["детская"], locations:["в детской"] });
     assert.equal((await api('/api/config')).hash, before.hash); assert.equal(hardware.length, 0);
     await reloadPage(); await until(async () => (await text()).includes('Неподтверждённое предложение восстановлено'), 'reload requires human review'); await proposal();
+    const draftsBeforeEdit = requests.filter(r => r.url.endsWith('/api/setup/draft')).length;
+    await click('Изменить: Свет'); await ready();
+    await fill('Название устройства', 'Пробное имя'); await click('Отмена');
+    assert.ok(await js('!!document.querySelector(".proposal-card")'), 'cancel restores the proposal');
+    assert.equal(requests.filter(r => r.url.endsWith('/api/setup/draft')).length, draftsBeforeEdit);
+    assert.deepEqual((await api('/api/setup/status')).configuration, draft);
     await click('Отклонить'); await until(() => js('!document.querySelector(".proposal-card")'), 'reject'); assert.equal((await api('/api/setup/status')).configuration.devices.length, 0);
-    await ask('Создай Детскую, добавь туда Свет и Телевизор. Оба только включаются и выключаются.'); await proposal(); await accept();
+    await send('Emulation.setDeviceMetricsOverride', { width:390, height:844, deviceScaleFactor:1, mobile:false });
+    await ask('Создай Детскую, добавь туда Свет и Телевизор. Оба только включаются и выключаются.'); await proposal();
+    assert.ok(await js('((top) => top >= 0 && top < innerHeight)(document.querySelector(".proposal-card").getBoundingClientRect().top)'), 'proposal visible on a phone');
+    await accept();
+    assert.ok(await js('((r) => r.top >= 0 && r.bottom <= innerHeight)(document.querySelector("main .manual-toolbar button").getBoundingClientRect())'), 'plan review remains visible after acceptance');
     console.log('Voice component fixture (not live STT): explicit Send, closed tracks, ignored late result');
-    await js(`(() => { const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); window.testTracks = []; navigator.mediaDevices.getUserMedia = async constraints => { const stream = await original(constraints); window.testTracks.push(...stream.getTracks()); return stream; }; [...document.querySelectorAll('summary')].find(n=>n.textContent==='Локальный голосовой ввод').click(); })()`);
+    await js(`(() => { const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); window.testTracks = []; navigator.mediaDevices.getUserMedia = async constraints => { const stream = await original(constraints); window.testTracks.push(...stream.getTracks()); return stream; }; })()`);
+    assert.equal((await text()).match(/Принято в план\./g)?.length, 1, 'accepted proposal shows a single status');
+    assert.doesNotMatch(await text(), /ещё не принято в план/);
+    assert.equal(await js('[...document.querySelectorAll("main button")].filter(b => b.textContent.trim() === "Проверить изменения" && b.getClientRects().length).length'), 1);
+    await checkViewports('setup-plan');
+    await click('Локальный голосовой ввод');
     const messagesBeforeVoice = requests.filter(r=>r.url.endsWith('/api/setup/message')).length;
     await click('Записать голос'); await until(async () => (await text()).includes('Запись ·'), 'recording timer');
     assert.equal(await js('document.querySelector("main .manual-toolbar button").disabled'), true);
     await delay(300); await click('Остановить и распознать'); await until(() => js('[...document.querySelectorAll("main label")].find(l=>l.textContent.startsWith("Ваша просьба")).querySelector("textarea").value === "Добавь вентилятор в Цех"'), 'editable transcript');
+    assert.equal(requests.filter(r=>r.url.endsWith('/api/setup/message')).length,messagesBeforeVoice);
+    await fill('Ваша просьба', 'Мой текст');
+    await click('Записать голос'); await until(async () => (await text()).includes('Запись ·'), 'additional recording');
+    await delay(300); await click('Остановить и распознать');
+    await until(async () => (await text()).includes('Добавить к тексту'), 'voice insertion choice');
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), 'Мой текст');
+    assert.ok(await js('document.querySelector(".setup-screen button[type=submit]").matches(":disabled")'));
+    await click('Добавить к тексту');
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), 'Мой текст Добавь вентилятор в Цех');
     assert.equal(requests.filter(r=>r.url.endsWith('/api/setup/message')).length,messagesBeforeVoice);
     await fill('Ваша просьба','Ручная правка transcript');
     holdStt = true; await click('Записать голос'); await until(async () => (await text()).includes('Запись ·'), 'second recording'); await delay(250); await click('Остановить и распознать'); await until(()=>pendingStt!==null,'pending transcription'); await until(() => js('[...document.querySelectorAll("[data-testid=foreground-progress]")].some(n => n.textContent.includes("Распознаём речь локально…"))'), 'STT progress while unresolved');
@@ -240,7 +286,7 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     const racedPhysical = await fetch(url+'/api/setup/draft',{method:'POST',headers:{'Content-Type':'application/json','X-Firefly-Admin':'1',Origin:url},body:JSON.stringify({session_id:physicalOwner,version:physicalBase.version,configuration:physicalBase.configuration})});
     assert.equal(racedPhysical.status,200); await click('Принять подключение в план'); await until(async ()=>(await text()).includes('План изменён другой вкладкой'),'physical stale version');
     assert.equal((await api('/api/setup/status')).configuration.bindings.length,0);
-    await click('Перечитать серверный черновик для review'); await until(()=>js('!document.querySelector(".proposal-card")'),'stale proposal cleared');
+    await click('Перечитать черновик'); await until(()=>js('!document.querySelector(".proposal-card")'),'stale proposal cleared');
     await ask(endpoint); await proposal();
     assert.equal(requests.filter(r=>r.url.endsWith('/api/admin/copilot')).length,0);
     assert.equal(requests.filter(r => r.url.endsWith('/api/setup/message') && /127\.0\.0\.1|relay\/1/.test(r.body)).length, 0);
@@ -249,6 +295,8 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     await click('HTTP / REST →');
     assert.equal(await js('[...document.querySelectorAll("dialog label")].find(l=>l.textContent.startsWith("Endpoint")).querySelector("input").value'),endpoint,'B2 receives explicit proposal values');
     await click('Отмена'); assert.equal((await api('/api/setup/status')).configuration.bindings.length,0);
+    assert.ok(await js('!!document.querySelector(".proposal-card")'), 'cancel restores the connection proposal');
+    await click('Отклонить'); await until(() => js('!document.querySelector(".proposal-card")'), 'connection proposal explicitly rejected');
     await ask(endpoint); await proposal();
     // Fault fixture enters an unrelated incomplete connection through the visible import form.
     await route('advanced'); const invalid = structuredClone((await api('/api/setup/status')).configuration);
@@ -257,10 +305,10 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     await route('setup');
     await click('Проверить доступность'); await until(async () => (await text()).includes('TCP доступен'), 'TCP probe'); assert.equal(hardware.length, 0); assert.ok(tcpConnections > 0); assert.equal(tcpBytes,0,'probe sends exactly zero HTTP bytes');
     await accept(true);
-    await click('Сохранить и применить', 'main .manual-toolbar'); await until(async () => (await text()).includes('Непроверенный импорт блокирует'), 'unrelated incomplete task blocks final Apply');
+    await click('Проверить изменения', 'main .manual-toolbar'); await until(async () => (await text()).includes('Непроверенный импорт блокирует'), 'unrelated incomplete task blocks final Apply');
     await click('Перейти к полю или сущности'); await click('Отбросить импорт'); await route('setup');
     console.log('C: one explicit final setup Apply, zero hardware; independent read confirms');
-    await click('Сохранить и применить', 'main .manual-toolbar'); await until(() => js('[...document.querySelectorAll("dialog button")].some(b => b.textContent === "Подтвердить применение" && !b.disabled)'), 'setup final review');
+    await click('Проверить изменения', 'main .manual-toolbar'); await until(() => js('[...document.querySelectorAll("dialog button")].some(b => b.textContent.trim() === "Подтвердить применение" && !b.disabled)'), 'setup final review');
     assert.equal(hardware.length, 0); assert.equal((await api('/api/config')).hash, before.hash);
     assert.match(await text(),/on = Да/); assert.match(await text(),/on = Нет/); assert.match(await text(),/on → Питание/);
     await screenshot('explicit-final-review'); await click('Подтвердить применение'); await until(async () => (await api('/api/setup/status')).status === 'applied', 'setup Apply'); assert.equal(hardware.length, 0);
@@ -276,18 +324,20 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     const ownerToken = await js('JSON.parse(sessionStorage.getItem("firefly-v2-setup-owner")).token'); const raced = await api('/api/setup/status');
     const conflict = await fetch(url + '/api/setup/draft', { method:'POST',headers:{'Content-Type':'application/json','X-Firefly-Admin':'1',Origin:url},body:JSON.stringify({session_id:ownerToken,version:raced.version,configuration:raced.configuration}) }); assert.equal(conflict.status,200);
     await click('Принять в план'); await until(async () => (await text()).includes('План изменён другой вкладкой'), 'version conflict'); assert.equal(hardware.length,1);
-    await click('Перечитать серверный черновик для review'); await until(async () => (await text()).includes('Неподтверждённое предложение восстановлено'), 'explicit rereview'); await accept();
+    await click('Перечитать черновик'); await until(async () => (await text()).includes('Неподтверждённое предложение восстановлено'), 'explicit rereview'); await accept();
     const renamed = (await api('/api/setup/status')).configuration; assert.equal(renamed.devices.find(d => d.id === fan.id).name, 'Вытяжка'); assert.deepEqual(renamed.bindings, applied.bindings); assert.deepEqual(renamed.actions, applied.actions);
     console.log('Contextual AI assist: real editable values, cancel checkpoint, device and action language');
     await route('zones'); await click('Создать зону'); await fill('Название зоны', 'Цех'); await click('✨ Заполнить с AI');
     await until(() => js('document.querySelector("dialog textarea[aria-describedby=zone-mentions-example]")?.value.includes("Цех")'), 'real speech values');
     assert.equal(await js('document.querySelector("dialog textarea[aria-describedby=zone-mentions-example]").value'), 'Цех');
     assert.equal(await js('document.querySelector("dialog textarea[aria-describedby=zone-locations-example]").value'), 'в цехе');
-    await fill('Как назвать зону', 'цех\nучасток'); await click('Отказаться от AI-полей'); assert.equal(await js('document.querySelector("dialog textarea[aria-describedby=zone-mentions-example]").value'), '');
+    await fill('Как назвать зону', 'цех\nучасток'); await click('Отказаться от AI-полей'); assert.equal(await js('document.querySelector("dialog textarea[aria-describedby=zone-mentions-example]").value'), 'цех\nучасток');
+    assert.equal(await js('document.querySelector("dialog textarea[aria-describedby=zone-locations-example]").value'), '', 'untouched suggestion reverted');
     await click('✨ Заполнить с AI'); await until(async () => (await text()).includes('✨ Предложено AI'), 'AI label'); await click('Принять AI-поля'); await click('Отмена');
     assert.equal((await api('/api/setup/status')).configuration.rooms.length, 4, 'cancel local task preserves accepted plan');
     await route('devices'); await js(`[...document.querySelectorAll('main .panel .inline-actions')].find(n => n.querySelector('strong')?.textContent === 'Вытяжка').querySelector('button').click()`); await ready();
     await click('✨ Заполнить с AI', 'dialog .ai-assist'); await until(async () => (await text()).includes('✨ Предложено AI'), 'device assist'); await click('Принять AI-поля');
+    await click('Свойства и действия');
     await click('✨ Заполнить с AI', 'dialog .action-editor .ai-assist'); await until(async () => (await text()).includes('✨ Предложено AI'), 'action assist'); await click('Принять AI-поля'); await click('Отмена');
     assert.equal(hardware.length, 1);
     console.log('Shared connection: explicit choice and every consumer in deterministic proposal');
@@ -303,14 +353,14 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     await ask('http://127.0.0.1:8765 Включить POST /relay/1 {"on":true}. Выключить POST /relay/1 {"on":false}. Состояние GET /relay/1, поле on.'); await proposal();
     const impacts = await js('[...document.querySelectorAll(".proposal-card p")].filter(p => p.textContent.startsWith("Все затронутые устройства:")).map(p=>p.textContent).join(" ")');
     assert.match(impacts,/Вытяжка/); assert.match(impacts,/Свет/); await click('Отклонить');
-    await click('Завершить настройку без Apply'); await until(async () => !(await api('/api/setup/status')).active,'cancel physical phase');
+    await click('Завершить без применения'); await until(async () => !(await api('/api/setup/status')).active,'cancel physical phase');
     await click('Начать настройку'); await until(() => js('!!document.querySelector(".context-chips")'), 'fresh semantic session');
     console.log('E: malformed response retains checkpoint and blocks Apply; recovery is explicit');
     await route('setup'); await fill('Ваша просьба', 'сломанный запрос'); await slowAction('/api/setup/message', 'Готовим предложение…', 'Отправить'); await until(async () => (await api('/api/setup/status')).message_incomplete, 'incomplete protocol'); await until(() => js('!document.querySelector("[data-testid=foreground-progress]")'), 'AI error clears progress'); assert.ok(await js('[...document.querySelectorAll("button")].some(b => b.textContent.includes("Повторить просьбу полностью") && !b.disabled)'));
     assert.equal((await api('/api/config')).configuration.devices.find(d => d.id === fan.id).name, 'Вентилятор');
     assert.equal(await js('[...document.querySelectorAll("main .manual-toolbar button")].some(b => !b.disabled)'), false);
-    await click('Завершить настройку без Apply'); await until(async () => !(await api('/api/setup/status')).active, 'explicit cancel');
-    await until(async () => !(await text()).includes('Локальный AI / проверка…'), 'idle after cancellation');
+    await click('Завершить без применения'); await until(async () => !(await api('/api/setup/status')).active, 'explicit cancel');
+    await until(() => js('!document.querySelector(".setup-fields") && [...document.querySelectorAll("main button")].some(b => b.textContent.trim() === "Начать настройку" && !b.matches(":disabled"))'), 'idle after cancellation');
     console.log('Modbus visible TCP/RTU drafts, A/B edits, protocol navigation, Cancel and one explicit CAS Apply');
     // Earlier accepted HTTP edits deliberately survive cancelling Setup. Start
     // this independent Modbus fixture from the stored baseline through the UI.
@@ -332,7 +382,7 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     await select('Устройство (необязательно)','Насос стенда');assert.equal(await js('[...document.querySelectorAll("dialog label")].find(l=>l.textContent.startsWith("Адрес с нуля")).querySelector("input").value'),'17');
     await click('Далее');assert.equal(await js('[...document.querySelectorAll("dialog label")].find(l=>l.textContent.startsWith("Адрес с нуля")).querySelector("input").value'),'19');await click('Далее');
     assert.match(await text(),/FC5.*адрес 17/);assert.match(await text(),/FC5.*адрес 27/);assert.match(await text(),/FC1.*адрес 19/);await screenshot('modbus-draft-review');
-    await click('К общему Review');await until(() => js('[...document.querySelectorAll("dialog button")].some(b=>b.textContent==="Подтвердить применение"&&!b.disabled)'),'Modbus final review');
+    await click('К общему Review');await until(() => js('[...document.querySelectorAll("dialog button")].some(b=>b.textContent.trim()==="Подтвердить применение"&&!b.disabled)'),'Modbus final review');
     assert.equal((await api('/api/config')).hash,modbusBase.hash);assert.equal(hardware.length,modbusHttpCalls);
     const writesBefore=requests.filter(r=>r.method==='PUT'||r.url.endsWith('/api/config/apply')).length;
     await apply();
@@ -345,15 +395,12 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     await until(() => js('!!document.querySelector("dialog .wizard input")'),'Modbus edit fields mounted');
     await fill('Название','Отменённое изменение');await click('Отмена');assert.equal((await api('/api/config')).hash,modbusApplied.hash);
     await click('Создать подключение');await click('Modbus RTU →');await fill('Название','Пустой RTU стенд');await fill('Serial-порт Firefly','/dev/ttyUSB98765432');await click('Далее');await click('Далее');await click('Далее');
-    assert.match(await text(),/Modbus RTU.*ttyUSB98765432.*9600/);await click('К общему Review');await until(() => js('[...document.querySelectorAll("dialog button")].some(b=>b.textContent==="Подтвердить применение"&&!b.disabled)'),'RTU final review');
+    assert.match(await text(),/Modbus RTU.*ttyUSB98765432.*9600/);await click('К общему Review');await until(() => js('[...document.querySelectorAll("dialog button")].some(b=>b.textContent.trim()==="Подтвердить применение"&&!b.disabled)'),'RTU final review');
     await click('Назад к плану');assert.equal((await api('/api/config')).hash,modbusApplied.hash,'unconfirmed RTU stays only in local plan');
     assert.equal(requests.filter(r=>/\/api\/devices\/command$/.test(r.url)).length,0);assert.equal(hardware.length,modbusHttpCalls);assert.equal(tcpBytes,modbusTcpBytes,'Modbus editing/Apply emitted zero bytes to loopback device fixture');assert.equal(tcpConnections,modbusTcpConnections,'Modbus draft/Apply did not open device connection');
-    for (const [width, height] of [[390,844],[800,600],[1280,800]]) {
-        await send('Emulation.setDeviceMetricsOverride', { width,height,deviceScaleFactor:1,mobile:false });
-        assert.ok(await js('document.documentElement.scrollWidth <= innerWidth + 2'), 'setup fits viewport'); await screenshot('setup-' + width);
-    }
+    await checkViewports('setup');
     assert.equal(hardware.length, 1); assert.equal(requests.filter(r=>/\/api\/admin\/copilot/.test(r.url)).length,0,'connectivity never invokes Copilot or its acceptance'); assert.equal(external.length, 0); assert.equal(exceptions.length, 0);
-    fs.writeFileSync(path.join(artifacts, 'results.json'), JSON.stringify({ passed:true, cases:['long-document','source-reload','discard-message','cooperative-cancel','modbus-tcp-rtu-draft','modbus-device-ab','modbus-cancel-cas-apply','A','B','C','D','E-malformed','F','contextual','no-zone','non-home','reload'], hardware, tcpConnections, tcpBytes, connectivityAiCalls:0, external, requests:requests.map(r=>({url:r.url,method:r.method})) }, null, 2));
+    fs.writeFileSync(path.join(artifacts, 'results.json'), JSON.stringify({ passed:true, entryReadyMs, cases:['entry-ready','proposal-edit-cancel','voice-append','manual-language-edit','long-document','source-reload','discard-message','cooperative-cancel','modbus-tcp-rtu-draft','modbus-device-ab','modbus-cancel-cas-apply','A','B','C','D','E-malformed','F','contextual','no-zone','non-home','reload'], hardware, tcpConnections, tcpBytes, connectivityAiCalls:0, external, requests:requests.map(r=>({url:r.url,method:r.method})) }, null, 2));
     console.log('PASS B3 visible AI setup controls; zero hardware before Apply; explicit poll=1 GET; offline');
 })().catch(async error => { console.error(error); if (socket) { try { console.error((await text()).slice(-12000)); await screenshot('failure'); } catch {} } process.exitCode = 1; }).finally(async () => {
     if (socket) socket.close(); mock.closeAllConnections(); await new Promise(resolve => mock.close(resolve));

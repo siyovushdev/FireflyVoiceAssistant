@@ -15,7 +15,7 @@ interface Pending { lane: 'semantic' | 'connectivity'; before: ConfigurationDto;
 export const session = shallowRef<Session | null>(null);
 export const messagePending = ref(false), cancelBusy = ref(false), cancelRequested = ref(false);
 export const setupBusy = ref(false), setupIssues = ref<Issue[]>([]), composer = ref(''), setupNotice = ref('');
-export const sendFeedback = ref(''), sendFailed = ref(false);
+export const sendFailed = ref(false);
 export const zoneContext = ref(''), deviceContext = ref(''), lane = ref<'semantic' | 'connectivity'>('semantic');
 export const conversation = ref<{ role: string; text: string }[]>([]);
 export const proposal = shallowRef<Pending | null>(null);
@@ -90,12 +90,12 @@ async function guardVersion(version = session.value?.version, allowTransition = 
         throw error;
     }
     receive(current);
-    if (!allowTransition && transitioning.value) throw Error('Подготовка или восстановление AI ещё не завершены.');
-    if (current.version !== version) { manual.review.value = null; throw Error('План изменён другой вкладкой. Ввод сохранён; перечитайте предложение и выполните новый review.'); }
+    if (!allowTransition && transitioning.value) throw Error('Подготовка или восстановление ИИ ещё не завершены.');
+    if (current.version !== version) { manual.review.value = null; throw Error('План изменён другой вкладкой. Ввод сохранён; перечитайте предложение и проверьте его заново.'); }
 }
 export async function setupRun(operation: () => Promise<void>, kind: OperationKind | null = 'ai') {
     if (setupBusy.value || cancelBusy.value) return;
-    setupBusy.value = true; setupIssues.value = [];
+    setupBusy.value = true; setupIssues.value = []; sendFailed.value = false;
     try { if (kind) await foreground.run(kind, operation); else await operation(); }
     catch (error) { setupIssues.value = issuesOf(error); }
     finally { setupBusy.value = false; }
@@ -109,8 +109,11 @@ export function pollStatus(): Promise<void> {
     }).finally(() => { statusRefresh = null; });
     return statusRefresh;
 }
-export async function refreshSession() {
+export async function refreshSession(fast = false) {
     await pollStatus();
+    // Fast polls only observe transitions. Keep the regular owner heartbeat
+    // during long entry, clarification and interrupted-message recovery.
+    if (fast && session.value?.status !== 'editing') return;
     if (setupAuth.token && session.value?.active && !setupBusy.value && !manual.busy.value && session.value.status !== 'planning' && !cancelRequested.value) {
         try {
             await guardVersion(undefined, true); await finishInitialPlan();
@@ -196,7 +199,7 @@ export async function startSetup(resume = false) {
         const before = await setupRequest('status');
         if (before.active) throw Error('Настройка уже активна. Используйте принадлежащую вам сессию.');
         const base = await readApi('/api/config');
-        if (manual.base.value && manual.base.value.hash !== base.hash && manual.dirty.value) throw Error('Основа локального плана изменилась; сначала согласуйте его в Advanced.');
+        if (manual.base.value && manual.base.value.hash !== base.hash && manual.dirty.value) throw Error('Конфигурация изменилась. Сначала проверьте план в разделе «Дополнительно».');
         setupAuth.token = '';
         const value = await setupRequest(resume ? 'resume' : 'start', { async_enter: true }); receive(value);
         setupAuth.token = value.session_id!;
@@ -205,7 +208,9 @@ export async function startSetup(resume = false) {
         cancelRequested.value = false;
         if (!resume || !value.message_incomplete) { sourceText.value = ''; retryText.value = ''; }
         conversation.value = [];
-        lane.value = 'semantic'; facts.value = emptyFacts(); manual.base.value = base; accepted.value = manual.candidate.value ?? base.configuration;
+        lane.value = 'semantic'; facts.value = emptyFacts();
+        accepted.value = manual.dirty.value && manual.candidate.value ? manual.candidate.value : base.configuration;
+        manual.base.value = base;
         proposal.value = null; initialPlanPending.value = !resume && JSON.stringify(accepted.value) !== JSON.stringify(value.configuration);
         if (resume && value.configuration && JSON.stringify(value.configuration) !== JSON.stringify(accepted.value)) proposal.value = { lane: 'semantic', before: accepted.value, after: value.configuration, version: value.version!, scope: value.proposal_scope };
         accepted.value = proposal.value || initialPlanPending.value ? accepted.value : session.value!.configuration!; manual.candidate.value = accepted.value; persist(); setupNotice.value = ''; await finishInitialPlan();
@@ -220,7 +225,7 @@ export async function manualAfterQuestion() {
 }
 export async function cancelSetup() {
     if (!canCancel.value) return;
-    cancelBusy.value = true; cancelRequested.value = true; setupIssues.value = [];
+    cancelBusy.value = true; cancelRequested.value = true; setupIssues.value = []; sendFailed.value = false;
     try {
         await foreground.run('cancelSetup', async () => {
             const value = await setupRequest('cancel', {});
@@ -254,15 +259,15 @@ export async function discardMessage() {
 export function context(zone = '', device = '') { zoneContext.value = zone; deviceContext.value = device; }
 export function connectDevice(id: string) {
     deviceContext.value = id; facts.value = emptyFacts(); sharedChoice.value = ''; probeResult.value = '';
-    if (!manual.draft.value || !supportsPowerContract(manual.draft.value, id)) { lane.value = 'connectivity'; setupNotice.value = 'Сначала укажите возможности устройства вручную. Этот путь подключения требует объявленных ON/OFF и boolean Питания; другие HTTP contracts доступны в ручном wizard.'; return; }
-    lane.value = 'connectivity'; setupNotice.value = 'Укажите известный HTTP contract устройства. Неизвестные поля останутся пустыми.';
+    if (!manual.draft.value || !supportsPowerContract(manual.draft.value, id)) { lane.value = 'connectivity'; setupNotice.value = 'Для этого способа нужны действия включения и выключения и свойство «Питание». Остальные подключения можно настроить вручную.'; return; }
+    lane.value = 'connectivity'; setupNotice.value = 'Укажите известные параметры HTTP. Остальные поля пока останутся пустыми.';
 }
 export async function sendMessage(retry = false) {
     if (setupBusy.value || cancelBusy.value) return;
-    sendFeedback.value = 'Проверяем запрос…'; sendFailed.value = false; setupNotice.value = '';
+    setupNotice.value = 'Проверяем запрос…';
     let submitted = false;
     await setupRun(async () => {
-        if (!owned.value || transitioning.value || proposal.value || manual.task.value || manual.voiceBusy.value) throw Error('Начните настройку и завершите текущий review или ручную задачу.');
+        if (!owned.value || transitioning.value || proposal.value || manual.task.value || manual.voiceBusy.value) throw Error('Начните настройку и завершите проверку плана или ручную задачу.');
         // After recovering a server draft in a fresh tab only the visible
         // composer may remain. The server still requires exact pending-text
         // equality; never silently retry a different/incomplete document.
@@ -294,7 +299,7 @@ export async function sendMessage(retry = false) {
             persist();
             let value: Session;
             messagePending.value = true;
-            sendFeedback.value = 'Запрос отправляется и обрабатывается AI. Дождитесь предложения или уточнения.';
+            setupNotice.value = 'Запрос отправляется и обрабатывается ИИ. Дождитесь предложения или уточнения.';
             submitted = true;
             try { value = await setupRequest('message', { version: session.value?.version, request_id: crypto.randomUUID(), text: input, atomic_message: true }); }
             catch (error) { receive(await setupRequest('status')); persist(); throw error; }
@@ -312,15 +317,13 @@ export async function sendMessage(retry = false) {
             } catch (error) { receive(await setupRequest('draft', { version: value.version, configuration: accepted.value })); throw error; }
             proposal.value = { lane: 'semantic', before: accepted.value!, after: value.configuration!, version: value.version!, scope: value.proposal_scope };
         }
-        setupNotice.value = lane.value === 'connectivity' ? 'Подключение собрано из явных фактов. Проверьте предложение: оно ещё не принято в план.' : 'AI подготовил предложение. Оно ещё не принято в план.'; composer.value = ''; persist();
+        setupNotice.value = lane.value === 'connectivity' ? 'Подключение собрано из явных фактов. Проверьте предложение: оно ещё не принято в план.' : 'ИИ подготовил предложение. Оно ещё не принято в план.'; composer.value = ''; persist();
     });
     if (setupIssues.value.length) {
         sendFailed.value = true;
-        sendFeedback.value = submitted ? 'Готовое предложение не получено. Причина указана ниже; автоматического повтора нет.' : 'Запрос не отправлен. Исправьте ошибку, указанную ниже.';
+        setupNotice.value = submitted ? 'Готовое предложение не получено. Причина указана ниже; автоматического повтора нет.' : 'Запрос не отправлен. Исправьте ошибку, указанную ниже.';
     } else if (cancelRequested.value || !setupAuth.token) {
-        sendFeedback.value = 'Обработка остановлена. Изменения не применены.';
-    } else {
-        sendFeedback.value = setupNotice.value;
+        setupNotice.value = 'Обработка остановлена. Изменения не применены.';
     }
 }
 function verifyPendingConnectivity(pending: Pending) {
@@ -356,7 +359,8 @@ export async function rejectProposal() {
 }
 export async function editProposal(kind: TaskKind, id: string) {
     const pending = proposal.value; if (!pending) return;
-    await rejectProposal(); if (proposal.value) return;
+    // Keep the server checkpoint and the original proposal until the user
+    // stages this edit. Closing the editor only discards the editable copy.
     await manual.begin(kind, id, pending.after);
 }
 export async function manualConnectivity() {
@@ -370,11 +374,31 @@ export async function probeProposal() {
         const ids = new Set(pending.after.bindings.filter(b => b.target_id === deviceContext.value).map(b => b.connection_id));
         const connection = pending.after.connections?.find(c => ids.has(c.id));
         if (!connection) throw Error('Подключение отсутствует в предложении.');
-        await adminRequest('/api/connections/probe', { connection }); probeResult.value = 'TCP доступен. Отправлено 0 HTTP bytes; API и оборудование командами ещё не проверялись.';
+        await adminRequest('/api/connections/probe', { connection }); probeResult.value = 'TCP доступен. Команды устройству не отправлялись, ответы HTTP не проверялись.';
     }, 'probe');
 }
-manual.connectSetup({ owns: () => owned.value, ready: () => ready.value,
-    sync: async configuration => { await guardVersion(); receive(await setupRequest('draft', { version: session.value?.version, configuration })); installPlan(session.value!.configuration!); return session.value!.configuration!; },
+manual.connectSetup({
+    owns: () => owned.value,
+    ready: edit => {
+        if (!edit) return ready.value;
+        const pending = proposal.value;
+        return !!pending && edit === pending.after && !transitioning.value && !setupBusy.value
+            && session.value?.status === 'editing' && !session.value.message_incomplete;
+    },
+    sync: async configuration => {
+        const pending = proposal.value;
+        const version = pending?.version ?? session.value?.version;
+        await guardVersion(version);
+        if (pending?.lane === 'connectivity') verifyPendingConnectivity(pending);
+        receive(await setupRequest('draft', { version, configuration }));
+        if (pending) {
+            proposal.value = null;
+            probeResult.value = '';
+            setupNotice.value = '';
+        }
+        installPlan(session.value!.configuration!);
+        return session.value!.configuration!;
+    },
     apply: async () => {
         if (!ready.value) throw Error('Неподтверждённое предложение блокирует Apply.');
         await guardVersion();

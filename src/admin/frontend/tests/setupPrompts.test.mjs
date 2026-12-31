@@ -17,7 +17,7 @@ function candidate() {
 async function fixture(handler) {
     const previous = globalThis.fetch, memory = new Map(), calls=[];
     globalThis.sessionStorage = { getItem:k=>memory.get(k)??null, setItem:(k,v)=>memory.set(k,v), removeItem:k=>memory.delete(k) };
-    setupAuth.token=''; setup.session.value=null; setup.proposal.value=null; setup.setupBusy.value=false; setup.messagePending.value=false; setup.cancelBusy.value=false; setup.cancelRequested.value=false; setup.composer.value=''; setup.conversation.value=[]; setup.sendFeedback.value=''; setup.sendFailed.value=false; setup.context();
+    setupAuth.token=''; setup.session.value=null; setup.proposal.value=null; setup.setupBusy.value=false; setup.messagePending.value=false; setup.cancelBusy.value=false; setup.cancelRequested.value=false; setup.composer.value=''; setup.conversation.value=[]; setup.setupNotice.value=''; setup.sendFailed.value=false; setup.context();
     manual.base.value=null; manual.candidate.value=null; manual.task.value=null; manual.busy.value=false;
     let state={ok:true,active:false,status:'idle',limits};
     const ctx={ calls, memory, get state(){return state;}, set state(v){state=v;}, close(){globalThis.fetch=previous;setupAuth.token='';setup.session.value=null;setup.proposal.value=null;setup.cancelRequested.value=false;} };
@@ -89,7 +89,7 @@ test('server-grounded connection proposal is validated before Review; unmarked p
 test('private credentials stay only in editable composer and never reach session storage, history, or AI',async()=>{
     for(const text of ['MQTT password=not-a-real-secret','Логин=fictional','Пароль неизвестен', '{"token":"fictional"}']) {
         const ctx=await fixture(()=>{throw Error('Unexpected mutation');});
-        try {setup.composer.value=text;await setup.sendMessage();assert.equal(setup.composer.value,text);assert.match(setup.setupIssues.value[0].message,/credentials_id/);assert.equal(setup.setupIssues.value[0].path,'/text');assert.equal(setup.sendFailed.value,true);assert.match(setup.sendFeedback.value,/Запрос не отправлен/);assert.equal(setup.conversation.value.length,0);assert.equal(ctx.calls.some(c=>c.path==='/api/setup/message'),false);assert.equal([...ctx.memory.values()].some(v=>v.includes(text)),false);}finally{ctx.close();}
+        try {setup.composer.value=text;await setup.sendMessage();assert.equal(setup.composer.value,text);assert.match(setup.setupIssues.value[0].message,/credentials_id/);assert.equal(setup.setupIssues.value[0].path,'/text');assert.equal(setup.sendFailed.value,true);assert.match(setup.setupNotice.value,/Запрос не отправлен/);assert.equal(setup.conversation.value.length,0);assert.equal(ctx.calls.some(c=>c.path==='/api/setup/message'),false);assert.equal([...ctx.memory.values()].some(v=>v.includes(text)),false);}finally{ctx.close();}
     }
 });
 test('client and server share value-free credential instruction cases; assignments still stay private',()=>{
@@ -101,15 +101,15 @@ test('long owner prompt with value-free credential instructions is sent once and
     const ctx=await fixture(async(path,body,c)=>{assert.equal(path,'/api/setup/message');assert.equal(body.text,text);entered.resolve();await finish.promise;return c.state={...c.state,version:1,configuration:candidate()};});
     try {
         setup.composer.value=text;const pending=setup.sendMessage();await entered.promise;
-        assert.equal(setup.setupBusy.value,true);assert.equal(setup.messagePending.value,true);assert.equal(setup.sendFailed.value,false);assert.match(setup.sendFeedback.value,/обрабатывается AI/);
+        assert.equal(setup.setupBusy.value,true);assert.equal(setup.messagePending.value,true);assert.equal(setup.sendFailed.value,false);assert.match(setup.setupNotice.value,/обрабатывается ИИ/);
         await setup.sendMessage();assert.equal(ctx.calls.filter(c=>c.path==='/api/setup/message').length,1,'duplicate submit is ignored while pending');
-        finish.resolve();await pending;assert.equal(setup.setupBusy.value,false);assert.equal(setup.messagePending.value,false);assert.equal(setup.sendFailed.value,false);assert.ok(setup.proposal.value);assert.match(setup.sendFeedback.value,/AI подготовил предложение/);
+        finish.resolve();await pending;assert.equal(setup.setupBusy.value,false);assert.equal(setup.messagePending.value,false);assert.equal(setup.sendFailed.value,false);assert.ok(setup.proposal.value);assert.match(setup.setupNotice.value,/ИИ подготовил предложение/);
         assert.equal(ctx.calls.some(c=>/apply|command|probe|poll/.test(c.path)),false);
     }finally{finish.resolve();ctx.close();}
 });
 test('server failure after submission does not claim the request was never sent or retry it',async()=>{
     const ctx=await fixture(()=>({ok:false,errors:[{code:'setup_failed',path:'/text',message:'test model failure'}]}));
-    try {setup.composer.value='Создай лампу';await setup.sendMessage();assert.equal(setup.sendFailed.value,true);assert.match(setup.sendFeedback.value,/Готовое предложение не получено/);assert.doesNotMatch(setup.sendFeedback.value,/Запрос не отправлен/);assert.equal(ctx.calls.filter(c=>c.path==='/api/setup/message').length,1);}finally{ctx.close();}
+    try {setup.composer.value='Создай лампу';await setup.sendMessage();assert.equal(setup.sendFailed.value,true);assert.match(setup.setupNotice.value,/Готовое предложение не получено/);assert.doesNotMatch(setup.setupNotice.value,/Запрос не отправлен/);assert.equal(ctx.calls.filter(c=>c.path==='/api/setup/message').length,1);}finally{ctx.close();}
 });
 test('completed proposal after reload during planning is recovered for review without acceptance or another AI request',async()=>{
     const ctx=await fixture(()=>{throw Error('Unexpected mutation');});
@@ -152,4 +152,50 @@ test('fresh-tab explicit retry from composer remains visible after a later reloa
         await setup.restoreSession();assert.equal(setup.composer.value,text);
         assert.equal(ctx.calls.filter(c=>c.path==='/api/setup/message').length,1);
     }finally{ctx.close();}
+});
+
+test('editing a proposal keeps the original until the edited copy is staged', async () => {
+    const ctx = await fixture(async (path, body, c) => {
+        assert.equal(path, '/api/setup/message');
+        return c.state = { ...c.state, version: 1, configuration: candidate() };
+    });
+    try {
+        setup.composer.value = 'Добавь лампу';
+        await setup.sendMessage();
+        const original = setup.proposal.value;
+        await setup.editProposal('device', 'lamp');
+        manual.task.value.buffer.devices[0].name = 'Не принимать';
+        manual.cancel();
+        assert.equal(setup.proposal.value, original);
+        assert.equal(setup.proposal.value.after.devices[0].name, 'Лампа');
+        assert.equal(setup.ready.value, false);
+        assert.equal(manual.candidate.value.devices.length, 0);
+        assert.equal(ctx.calls.some(c => c.path === '/api/setup/draft'), false);
+        await setup.editProposal('device', 'lamp');
+        manual.task.value.buffer.devices[0].name = 'Ночник';
+        assert.equal(await manual.stage(), true);
+        assert.equal(ctx.calls.filter(c => c.path === '/api/setup/draft').length, 1);
+        assert.equal(ctx.state.configuration.devices[0].name, 'Ночник');
+        assert.deepEqual(manual.candidate.value, ctx.state.configuration);
+        assert.equal(setup.proposal.value, null);
+        assert.equal(setup.ready.value, true);
+        assert.equal(ctx.calls.some(c => /apply|command|poll|execute/.test(c.path)), false);
+    } finally { ctx.close(); }
+});
+
+test('proposal edit cannot replace another tab’s newer draft or continue after its session ends', async () => {
+    const ctx = await fixture(async (path, body, c) => c.state = { ...c.state, version: 1, configuration: candidate() });
+    try {
+        setup.composer.value = 'Добавь лампу';
+        await setup.sendMessage();
+        await setup.editProposal('device', 'lamp');
+        ctx.state = { ...ctx.state, version: 2 };
+        assert.equal(await manual.stage(), false);
+        assert.match(manual.issues.value[0].message, /другой вкладкой/);
+        ctx.state = { ...ctx.state, active: false, status: 'cancelled' };
+        assert.equal(await manual.stage(), false);
+        assert.equal(ctx.calls.some(c => c.path === '/api/setup/draft'), false);
+        assert.equal(manual.candidate.value.devices.length, 0);
+        manual.cancel();
+    } finally { ctx.close(); }
 });

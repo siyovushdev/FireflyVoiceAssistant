@@ -15,6 +15,7 @@ fs.mkdirSync(artifactDir, { recursive: true });
 const log = fs.openSync(path.join(artifactDir, 'server.log'), 'w');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let server, chrome, socket, output = '', nextId = 0;
+const inflight = new Set();
 const pending = new Map(), browserRequests = [], blocked = [], exceptions = [], badResponses = [];
 let hardwareRequests = 0;
 const mock = http.createServer((req, res) => {
@@ -41,7 +42,9 @@ async function js(expression) {
 }
 async function text() { return js('document.querySelector("main")?.innerText || ""'); }
 async function route(name) {
-    await js(`document.querySelector('nav a[href$="#/${name}"]').click()`);
+    const parent = { zones: 'devices', states: 'devices', advanced: 'system', diagnostics: 'system', connections: 'system' }[name];
+    if (parent) await route(parent);
+    await js(`document.querySelector('${parent ? 'main' : 'nav'} a[href$="#/${name}"]').click()`);
     await until(() => js(`location.hash === '#/${name}'`), 'route ' + name);
     await delay(50);
 }
@@ -87,6 +90,14 @@ async function route(name) {
     assert.equal(beforeHardware, 3);
     const beforeState = await api('/api/devices/state');
     const beforeHistory = await api('/api/executions');
+    for (const [endpoint, original] of [['/api/devices/state', beforeState], ['/api/executions', beforeHistory]]) {
+        const response = await fetch(url + endpoint, { headers: { 'X-Firefly-View': 'compact' } });
+        const compact = await response.json();
+        const { hash, revision, generation_id } = original.active;
+        assert.ok(original.active.configuration);
+        assert.deepEqual(compact.active, { hash, revision, generation_id });
+        assert.ok(compact.devices || compact.executions);
+    }
 
     // Root and compatibility entries serve one embedded bundle; no API SPA fallback.
     const entry = await fetch(url + '/');
@@ -105,7 +116,7 @@ async function route(name) {
     for (const [, asset] of html.matchAll(/(?:src|href)="(\/assets\/[^\"]+)"/g)) {
         const response = await fetch(url + asset);
         assert.equal(response.status, 200);
-        assert.match(response.headers.get('content-type'), asset.endsWith('.css') ? /text\/css/ : asset.endsWith('.svg') ? /image\/svg\+xml/ : /text\/javascript/);
+        assert.match(response.headers.get('content-type'), asset.endsWith('.css') ? /text\/css/ : asset.endsWith('.webmanifest') ? /application\/manifest\+json/ : asset.endsWith('.svg') ? /image\/svg\+xml/ : /text\/javascript/);
         assert.equal(response.headers.get('cache-control'), 'no-store');
     }
     for (const endpoint of ['/missing', '/assets/', '/assets/not-declared.js', '/firefly-assets.json', '/v2/no-such-route', '/v2/assets/', '/v2/firefly-assets.json', '/api/no-such-route', '/v2/assets/not-declared.js', '/admin.js', '/admin-model.js', '/admin.css', '/typed-editor.js', '/simple-editor.js', '/connection-editor.js']) assert.equal((await fetch(url + endpoint)).status, 404, endpoint);
@@ -126,13 +137,15 @@ async function route(name) {
             const promise = pending.get(message.id); pending.delete(message.id);
             if (promise) message.error ? promise.reject(message.error) : promise.resolve(message.result);
         } else if (message.method === 'Runtime.exceptionThrown') exceptions.push(message.params);
+        else if (message.method === 'Network.requestWillBeSent' && message.params.request.url.startsWith(url + '/api/')) inflight.add(message.params.requestId);
+        else if (['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method)) inflight.delete(message.params.requestId);
         else if (message.method === 'Network.responseReceived' && message.params.response.status >= 400) badResponses.push(message.params.response);
         else if (message.method === 'Fetch.requestPaused') {
             const { requestId, request } = message.params;
             browserRequests.push({ url: request.url, method: request.method });
             const safe = request.url.startsWith(url + '/') && request.method === 'GET';
             if (!safe) blocked.push(request);
-            send(safe ? 'Fetch.continueRequest' : 'Fetch.failRequest', safe ? { requestId } : { requestId, errorReason: 'BlockedByClient' }).catch(error => exceptions.push(String(error)));
+            send(safe ? 'Fetch.continueRequest' : 'Fetch.failRequest', safe ? { requestId } : { requestId, errorReason: 'BlockedByClient' }).catch(error => exceptions.push({ commandError: error, url: request.url }));
         }
     };
     await send('Runtime.enable'); await send('Page.enable'); await send('Network.enable');
@@ -144,21 +157,25 @@ async function route(name) {
     // Old fragments are read-only navigation, including unknown bookmarks.
     for (const [fragment, expected] of [['overview', 'overview'], ['copilot-section', 'setup'], ['locations-section', 'zones'], ['devices-section', 'devices'], ['capabilities-section', 'advanced'], ['playground', 'advanced/playground'], ['states-section', 'states'], ['revisions-section', 'advanced'], ['diagnostics', 'diagnostics'], ['/obsolete-bookmark', 'overview']]) {
         await send('Page.navigate', { url: url + '/#' + fragment });
-        await until(() => js(`location.hash === '#/${expected}' && document.querySelector('main h1')?.innerText === document.title.split(' · ')[0]`), 'Old bookmark ' + fragment);
+        await until(() => js(`location.hash === '#/${expected}' && document.querySelector('main h1')?.innerText === (location.hash === '#/overview' ? 'Производственный участок' : document.title.split(' · ')[0])`), 'Old bookmark ' + fragment);
     }
+    await until(async () => { await delay(100); return !inflight.size; }, 'Finish API calls before replacing the document');
     await send('Page.navigate', { url: url + '/v2/#/zones' });
     await until(() => js(`location.hash === '#/zones' && document.querySelector('main')?.innerText.includes('Цех') && !document.querySelector('button.refresh').disabled`), 'V2 compatibility bookmark and loaded catalog');
     await route('overview');
     assert.match(await text(), /сохранённые, но не применённые/);
-    assert.match(await js('document.querySelector("header").innerText'), /Производственный участок/);
+    assert.equal(await js('document.querySelector("main h1").innerText'), 'Производственный участок');
+    assert.equal(await js('document.querySelectorAll("nav a").length'), 4);
+    assert.ok(await js('document.querySelector(".device-card .switch").disabled'), 'Saved but unapplied settings disable quick actions');
     assert.doesNotMatch(await text(), /Неактивное переименование/);
-    assert.match(await text(), /Команда принята/);
+    await until(async () => (await text()).includes('Команда принята'), 'journal can finish after the overview');
     await route('zones');
     for (const name of ['Цех', 'Склад', 'Лабораторный стенд', 'Без зоны']) assert.ok((await text()).includes(name), name);
     await route('devices');
     await until(async () => (await text()).includes('Измерительный блок'), 'Devices data');
     assert.match(await text(), /Без зоны/);
     assert.equal(await js('document.querySelectorAll(".device-card").length'), 4);
+    await js('document.querySelector("[aria-controls=filters]").click()');
     await js('document.querySelector(".filters select").value = "none"; document.querySelector(".filters select").dispatchEvent(new Event("change", {bubbles:true}))');
     await until(() => js('document.querySelectorAll(".device-card").length === 1'), 'No-zone filter');
     await js('document.querySelector(".device-card h2 a").click()');
@@ -166,12 +183,19 @@ async function route(name) {
     assert.match(await text(), /Измерительный блок/);
     assert.match(await text(), /Состояние неизвестно/);
     assert.doesNotMatch(await text(), /Подтверждено устройством/);
+    assert.equal(await js('document.querySelector("nav [aria-current]").textContent.trim()'), 'Устройства');
+    await js('document.querySelector(".back-link").click()');
+    await until(() => js('document.querySelector(".filters select")?.value === "none" && document.querySelectorAll(".device-card").length === 1'), 'back restores zone filter');
+    await js('document.querySelector(".device-card h2 a").click()');
+    await until(() => js('location.hash === "#/devices/device_bench"'), 'reopen filtered device');
     const beforeReload = await js('performance.timeOrigin');
+    await until(async () => { await delay(100); return !inflight.size; }, 'Finish API calls before replacing the document');
     await send('Page.reload', { ignoreCache: true });
     await until(async () => await js('performance.timeOrigin') !== beforeReload
         && (await text()).includes('Измерительный блок'), 'Deep-link reload in new document');
     assert.equal(await js('location.hash'), '#/devices/device_bench');
     await route('states');
+    await until(() => js('document.querySelectorAll(".state-row").length === 4'), 'all states loaded');
     const knowledge = await js(`Object.fromEntries([...document.querySelectorAll('.state-row')].map(row => [row.dataset.deviceId, row.querySelector('.property')?.dataset.knowledge]))`);
     assert.deepEqual(knowledge, { device_fan: 'confirmed', device_lamp: 'predicted', device_pump: 'confirmed', device_bench: 'unknown' });
     await route('setup'); assert.match(await text(), /Начать настройку/); // Opening is still read-only; ownership requires explicit Start.
@@ -197,14 +221,29 @@ async function route(name) {
     await route('states');
     await js('document.querySelector("button.refresh").click()');
     await until(() => js('document.querySelector("[data-device-id=device_pump] .property")?.dataset.knowledge === "stale"'), 'Backend Stale evidence');
-    assert.match(await text(), /Данные устарели/);
+    assert.match(await text(), /данные устарели/i);
     assert.deepEqual(blocked, [], 'Refresh also remains read-only/offline');
     assert.deepEqual(exceptions, [], 'No late exceptions');
     assert.equal(hardwareRequests, beforeHardware, 'Read-only V2 causes no hardware I/O');
     assert.equal((await api('/api/config')).hash, saved.hash, 'Stored unchanged');
     assert.equal((await api('/api/config/active')).active.hash, active.hash, 'Active unchanged');
-    const withoutAge = value => JSON.parse(JSON.stringify(value, (key, item) => key === 'stale' ? undefined : item));
-    assert.deepEqual(withoutAge((await api('/api/devices/state')).devices), withoutAge(beforeState.devices), 'State evidence unchanged; only computed age advances');
+    const afterState = await api('/api/devices/state');
+    const withoutAge = value => JSON.parse(JSON.stringify(value, (key, item) => key === 'observation_age_ms' ? undefined : item));
+    const expected = withoutAge(beforeState.devices);
+    for (const id of ['device_pump', 'device_fan']) {
+        const device = expected.find(row => row.targetId === id);
+        assert.equal(device.availability, 'online');
+        assert.equal(device.properties.power.stale, false);
+        assert.ok(afterState.devices.find(row => row.targetId === id).observation_age_ms >= 60000);
+        device.availability = 'offline';
+        device.availability_reason = 'telemetry_timeout';
+        device.properties.power.stale = true;
+    }
+    const predictedPower = expected.find(row => row.targetId === 'device_lamp').properties.power;
+    assert.equal(predictedPower.knowledge, 'predicted');
+    assert.equal(predictedPower.stale, false);
+    predictedPower.stale = true;
+    assert.deepEqual(withoutAge(afterState.devices), expected, 'Only computed age, TTL and availability may change');
     assert.deepEqual((await api('/api/executions')).executions, beforeHistory.executions, 'History unchanged');
     fs.writeFileSync(path.join(artifactDir, 'acceptance.json'), JSON.stringify({ passed: true, url: url + '/#/overview', browserRequests, hardwareRequests, knowledge, stored: saved.hash, active: active.hash }, null, 2));
     console.log('PASS Admin V2 Chromium: C++ production dist at /, single /v2 alias, legacy bookmarks, all hash routes/reload, real API, stored/active isolation, non-home/no-zone, all evidence states, 3 viewports, no mutations/external requests/hardware I/O');

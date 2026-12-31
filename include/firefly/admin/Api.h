@@ -19,7 +19,7 @@ public:
         std::string mqttCredentialsDirectory = execution::MqttCredentials::DefaultDirectory,
         std::shared_ptr<LocalMqttBrokerControl> mqttBrokerControl = {});
     ~Api();
-    HttpReply handle(std::string_view method, std::string_view path, std::string_view body, std::string_view setupOwner = {});
+    HttpReply handle(std::string_view method, std::string_view path, std::string_view body, std::string_view setupOwner = {}, bool compact = false);
     // Boot: reconcile store, apply current or Last Known Good, update health.
     void initializeRuntime();
     HealthModel& health();

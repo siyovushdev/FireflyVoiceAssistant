@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { collectFacts, emptyFacts, missingFact, physicalInput, buildConnectivity, supportsPowerContract, verifyConnectivity, verifySemantic, applyLanguage } from '../.test-build/adapters/setup.js';
+import { collectFacts, emptyFacts, missingFact, physicalInput, buildConnectivity, supportsPowerContract, verifyConnectivity, verifySemantic, applyLanguage, discardLanguage } from '../.test-build/adapters/setup.js';
 import { clone, powerOnly } from '../.test-build/adapters/editing.js';
 const base = JSON.parse(readFileSync(new URL('../../../../config/empty-home.json', import.meta.url)));
 function fixture() {
@@ -90,8 +90,9 @@ test('coordinator opening is read-only; semantic proposal reject/accept never wr
         await s.restoreSession(); assert.deepEqual(calls.map(c => c.path), ['/api/setup/status']);
         await s.startSetup(); s.composer.value = 'Добавь устройство без зоны'; await s.sendMessage();
         assert.equal(s.proposal.value.after.devices.length, 1); assert.equal(manual.candidate.value.devices.length, 0); assert.equal(s.ready.value, false);
-        await s.rejectProposal(); assert.equal(state.configuration.devices.length, 0);
+        await s.rejectProposal(); assert.equal(state.configuration.devices.length, 0); assert.match(s.setupNotice.value, /отклонено/);
         s.composer.value = 'Добавь устройство без зоны'; await s.sendMessage(); await s.acceptProposal();
+        assert.match(s.setupNotice.value, /Принято в план/); assert.doesNotMatch(s.setupNotice.value, /не принято/);
         assert.equal(manual.candidate.value.devices.length, 1); assert.equal(s.ready.value, true);
         assert.equal(calls.filter(c => /apply|command|poll|execute/.test(c.path)).length, 0);
         assert.equal(calls.filter(c => c.path === '/api/config' && c.body).length, 0);
@@ -105,10 +106,14 @@ test('manual final review in owned setup uses setup Apply only; no direct CAS by
     const { createManualStore } = await import('../.test-build/stores/manual.js');
     let stored = { ok:true, revision:1, hash:'old', configuration:fixture() }, active = clone(stored), version = 0;
     const calls = []; let inSetup = true;
-    const api = async (path, body) => { calls.push({path,body}); if (path === '/api/setup/status') return {ok:true,active:inSetup,status:'editing'}; if (path === '/api/config/validate') return {ok:true,valid:true,apply_ready:false,runtime_preflight:'unavailable'}; if (path === '/api/config/diff') return {ok:true,changes:[]}; throw Error('Forbidden direct mutation '+path); };
+    const api = async (path, body) => { calls.push({path,body}); if (path === '/api/setup/status') return {ok:true,active:inSetup,status:'editing'}; if (path === '/api/config/validate') return {ok:true,valid:true,apply_ready:false,runtime_preflight:'unavailable'}; if (path === '/api/config/diff') return {ok:true,changes:[{entity:'system'}]}; throw Error('Forbidden direct mutation '+path); };
     const read = async path => path === '/api/config' ? stored : {ok:true,active};
     const m = createManualStore(api, read, async () => {});
     m.connectSetup({ owns: () => true, ready: () => true, sync: async c => c, apply: async () => {version++; stored={...stored,revision:2,hash:'new'};active=clone(stored);inSetup=false;} });
+    m.base.value = stored;
+    const planned = clone(stored.configuration);
+    planned.system.name = 'Обновлённое название';
+    m.candidate.value = planned;
     await m.prepare(); assert.equal(m.canConfirm.value,true,'setup owns deferred preflight'); await m.confirm();
     assert.equal(version,1); assert.equal(calls.filter(c => ['/api/config','/api/config/apply'].includes(c.path)).length,0);
 });
@@ -174,6 +179,11 @@ test('startup persists ownership during entering, restores same tab, and blocks 
         const persisted=memory.get(key);
         assert.equal(JSON.parse(persisted).token,'entry-owner');assert.equal(state.status,'entering');
         assert.equal(s.owned.value,true);assert.equal(s.entering.value,true);assert.equal(s.ready.value,false);
+        const enteringCalls = calls.length;
+        await s.refreshSession(true);
+        assert.deepEqual(calls.slice(enteringCalls).map(c => c.path), ['/api/setup/status']);
+        await s.refreshSession();
+        assert.equal(calls.at(-1).path, '/api/setup/heartbeat', 'normal heartbeat stays active during entry');
         s.composer.value='Добавь устройство';await s.sendMessage();await s.startSetup();
         assert.equal(calls.filter(c=>c.path==='/api/setup/start').length,1);
         assert.equal(calls.filter(c=>c.path==='/api/setup/message').length,0);
@@ -230,4 +240,24 @@ test('AI setup proposal exposes reviewed Russian object forms before accept with
     const changes = setupChanges(base, after);
     assert.match(changes.find(c => c.title.includes('Устройство')).afterText, /Речевые формы: сетевая розетка 2, сетевую розетку 2/);
     assert.deepEqual(after, snapshot);
+});
+
+test('discard only restores untouched AI fields, including independently editable speech and description', () => {
+    const original = { name: 'Цех', speech: { mentions: [], locations: [] }, metadata: { description: '', parent_id: null } };
+    const generated = applyLanguage(original, {
+        description: 'Производство', aliases: ['цех'], mentions: ['цех'], locations: ['в цехе']
+    }, 'location');
+    const changed = clone(generated);
+    changed.name = 'Кабинет';
+    changed.speech.mentions = ['цех', 'участок'];
+    changed.metadata.parent_id = 'building';
+    const restored = discardLanguage(changed, original, generated);
+    assert.deepEqual(restored, {
+        name: 'Кабинет', speech: { mentions: ['цех', 'участок'], locations: [] },
+        metadata: { description: '', parent_id: 'building' }
+    });
+    assert.deepEqual(discardLanguage(generated, original, generated), original);
+    const device = {name: 'Свет', room_id: 'kitchen'};
+    const suggested = applyLanguage(device, {aliases: ['свет']}, 'device');
+    assert.deepEqual(discardLanguage({...suggested, room_id:'hall'}, device, suggested), {...device, room_id:'hall'});
 });

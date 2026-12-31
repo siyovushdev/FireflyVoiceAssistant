@@ -3,7 +3,6 @@ import { readApi } from '../api/client.js';
 import { devices, sameGeneration, zones } from '../adapters/catalog.js';
 import type { ApiResponses, ReadEndpoint } from '../types/wire.js';
 
-const endpoints: readonly ReadEndpoint[] = ['/api/status', '/api/config', '/api/config/active', '/api/devices/state', '/api/executions'];
 type Snapshot = { readonly [P in ReadEndpoint]?: ApiResponses[P] };
 export function createSystemStore(reader: typeof readApi = readApi) {
     const snapshot = shallowRef<Snapshot>({});
@@ -32,29 +31,54 @@ export function createSystemStore(reader: typeof readApi = readApi) {
             default: return status.value.runtime_ready ? 'Система готова' : 'Ограниченный режим';
         }
     });
+    const historyLoading = shallowRef(false);
     let pendingRefresh: Promise<void> | null = null;
-    async function refresh(afterMutation = false) {
-        if (pendingRefresh) { await pendingRefresh; if (!afterMutation) return; }
-        const request = loadSnapshot(); pendingRefresh = request;
+    let historyRequested = false;
+    async function refresh(afterMutation = false, withHistory = true) {
+        historyRequested ||= withHistory;
+        while (pendingRefresh) {
+            await pendingRefresh;
+            if (!afterMutation && !historyRequested) return;
+        }
+        const request = loadSnapshot(afterMutation);
+        pendingRefresh = request;
         try { await request; } finally { if (pendingRefresh === request) pendingRefresh = null; }
     }
-    async function loadSnapshot() {
+    async function loadSnapshot(force: boolean) {
         loading.value = true;
         const next: Record<string, unknown> = { ...snapshot.value };
         const failures: Record<string, string> = {};
-        // Legacy IPC clients serialize state/history reads through runtimeOperation.
-        // Concurrent GETs can produce runtime_busy even without a command. Keep
-        // the five reads sequential; a failed endpoint doesn't block the rest.
-        for (const path of endpoints) {
+        async function read(path: ReadEndpoint) {
             try { next[path] = await reader(path); }
             catch (error) { failures[path] = error instanceof Error ? error.message : 'Нет связи с Firefly'; }
         }
-        snapshot.value = next as Snapshot;
-        errors.value = failures;
+        // Keep reads serialized for legacy IPC. Reuse only independently verified identities.
+        await read('/api/status');
+        const live = force || failures['/api/status'] ? null : next['/api/status'] as ApiResponses['/api/status'];
+        if (!live?.stored || stored.value?.hash !== live.stored.hash || stored.value.revision !== live.stored.revision)
+            await read('/api/config');
+        if (live?.active?.generation_id === undefined || !sameGeneration(active.value, live.active))
+            await read('/api/config/active');
+        await read('/api/devices/state');
+        const current = (next['/api/devices/state'] as ApiResponses['/api/devices/state'] | undefined)?.active;
+        if (live && !failures['/api/devices/state'] && current && !sameGeneration(current, (next['/api/config/active'] as ApiResponses['/api/config/active'] | undefined)?.active))
+            await read('/api/config/active');
+        snapshot.value = { ...next } as Snapshot;
+        errors.value = { ...failures };
         updatedAt.value = Date.now();
         loading.value = false;
+
+        // A slow journal must never block the first usable screen.
+        if (historyRequested) {
+            historyRequested = false;
+            historyLoading.value = true;
+            await read('/api/executions');
+            snapshot.value = { ...next } as Snapshot;
+            errors.value = { ...failures };
+            historyLoading.value = false;
+        }
     }
-    return { snapshot: readonly(snapshot), errors: readonly(errors), loading: readonly(loading), updatedAt: readonly(updatedAt),
+    return { historyLoading: readonly(historyLoading), snapshot: readonly(snapshot), errors: readonly(errors), loading: readonly(loading), updatedAt: readonly(updatedAt),
         status, stored, active, states, configuration, devices: deviceViews, zones: zoneViews, stateMismatch, pending, executions, health, refresh };
 }
 export const system = createSystemStore();

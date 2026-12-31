@@ -117,7 +117,8 @@ HttpReply request(int socket, Api& api, const std::map<std::string, HttpReply>& 
     const std::size_t bodyStart = end + 4;
     while (bytes.size() < bodyStart + length) receive();
     if (bytes.size() != bodyStart + length) throw HttpError(400, "Unexpected trailing request bytes.");
-    if (path.rfind("/api/", 0) == 0) return api.handle(method, path, bytes.substr(bodyStart), headers["x-firefly-setup"]);
+    if (path.rfind("/api/", 0) == 0) return api.handle(method, path, bytes.substr(bodyStart), headers["x-firefly-setup"],
+        headers["x-firefly-view"] == "compact");
     if (method != "GET") return errorReply(405, "Static resources support GET only.");
     if (length) throw HttpError(400, "Unexpected GET body.");
     const auto asset = assets.find(path);
