@@ -57,8 +57,31 @@ bool exclude(const runtime::DomainView& domain, const Words& words, Plan& expect
         for (const auto& d : config.devices) if (d.roomId == room.id && expected.count(d.id)) ids.insert(d.id);
         if (ids.empty()) return false;
     }
+    // In "кроме лампы в кабинете" the room qualifies one device. Require
+    // the entire location suffix to match, without spelling corrections.
+    const auto at = std::find_if(words.begin(), words.end(), [](const auto& w) {
+        return w == "в" || w == "во" || w == "на";
+    });
+    const Words name(words.begin(), at);
+    std::optional<std::string> roomId;
+    if (!name.empty() && at != words.end()) {
+        const auto place = join(Words(at, words.end()));
+        const auto evidence = domain.resolve(place, false);
+        if (!evidence.ambiguous && evidence.locations.size() == 1 &&
+            std::any_of(evidence.mentions.begin(), evidence.mentions.end(), [&](const auto& m) {
+                return m.category == "location" && m.end == place.size() && (m.begin == 0 || m.begin == at->size()+1);
+            })) roomId = evidence.locations.front();
+    }
+    const auto matches = [&](const auto& label) { return exceptionName(name, label); };
     for (const auto& d : config.devices) {
-        if (!exceptionName(words, d.name)) continue;
+        bool selected = exceptionName(words, d.name);
+        if (roomId && d.roomId == roomId) {
+            if (matches(d.name)) selected = true;
+            // An alias can make a name ambiguous, but cannot select a device on its own.
+            else if (std::any_of(d.spokenAliases.begin(), d.spokenAliases.end(), matches) ||
+                     std::any_of(d.metadata.aliases.begin(), d.metadata.aliases.end(), matches)) return false;
+        }
+        if (!selected) continue;
         if (!ids.empty() || !expected.count(d.id)) return false;
         ids.insert(d.id);
     }
@@ -99,6 +122,7 @@ bool checkClause(const runtime::DomainView& domain, const Words& clause, Plan& e
         }
         if (w == "свет" || w == "освещение") { lights = true; continue; }
         if (covered("device")) { named = true; continue; }
+        if (i == 0 && !previous && w == "слушай") continue;
         if (w == "светло" || w == "темно") lights = true;
         intent.push_back(w);
     }

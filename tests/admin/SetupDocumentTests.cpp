@@ -16,9 +16,9 @@ int main(int argc,char** argv) {
         auto empty=firefly::config::ConfigLoader::fromFile(std::string(argv[1])+"/config/empty-home.json");
         admin_test::Directory directory;firefly::config::ConfigStore store(directory.path);store.initialize(empty);
         const auto baseHash=store.current()->contentHash();
-        std::string longRequest = "Создай зону Кабинет и лампу в кабинете, которую можно включать и выключать.\n";
-        while (longRequest.size() <= 1800) longRequest += "Лампа имеет только питание, без яркости.\n";
-        const auto deferred = longRequest + "HTTP и MQTT пока не настраивай.";
+        std::string longRequest = "Длинное описание: Создай зону Кабинет и лампу в кабинете, которую можно включать и выключать.\n";
+        for(int i=0;i<70;++i)longRequest += "Лампа имеет только питание, без яркости и других возможностей.\n";
+        const auto deferred = longRequest + "HTTP и MQTT пока не настраивай. Если требуется авторизация, не придумывай логин и пароль. Оставь этот вопрос для меня.";
         check(!stagedSetupDocument(deferred) && setupDocumentPrompt(empty,deferred).find("power_setup")==std::string::npos,
               "excluded transports keep the complete request in logical device mode");
         check(!stagedSetupDocument(longRequest + "Не настраивай MQTT, HTTP и Modbus TCP.") &&
@@ -28,6 +28,27 @@ int main(int argc,char** argv) {
             check(stagedSetupDocument(longRequest+tail) && setupDocumentPrompt(empty,tail).find("power_setup")!=std::string::npos,
                   "explicit transport keeps connection planning in both document sizes");
         }
+        const auto checkDeviceRequest=[&](const std::string& text,const std::string& zone,const std::string& device) {
+            Json response={{"complete",true},{"ops",Json::array({Json::array({"location",zone})})}};
+            bool missingDevice=false;
+            try {decodeSetupDocument(response.dump(),empty,text);}
+            catch(const std::invalid_argument& error) {
+                missingDevice=std::string(error.what()).find("incomplete_setup_document:")==0&&setup_source::mentions(error.what(),device);
+            }
+            check(missingDevice,"complete marker cannot hide the requested device behind its zone");
+            response["ops"].push_back(Json::array({"power_device",zone,device}));
+            const auto cfg=Json::parse(decodeSetupDocument(response.dump(),empty,text)).at("configuration");
+            check(cfg.at("devices").size()==1&&cfg.at("devices")[0].at("name")==device&&cfg.at("actions").size()==2,
+                  "complete power plan accepted with the requested device and both actions");
+        };
+        checkDeviceRequest(deferred,"Кабинет","Лампа");
+        checkDeviceRequest("У меня мастерская, в ней вентилятор. Хочу включать и выключать его голосом. Добавь мастерскую и вентилятор с таким управлением.",
+                           "Мастерская","Вентилятор");
+        const std::string onlyZone=R"({"complete":true,"ops":[["location","Кабинет"]]})";
+        check(!rejects([&]{decodeSetupDocument(onlyZone,empty,"Создай зону Кабинет. Лампу не добавляй, включать и выключать её будем позже.");}),
+              "mentioning a future capability does not request a device");
+        check(!Json::parse(decodeSetupDocument(R"({"question":"Какое устройство создать?"})",empty,deferred)).contains("configuration"),
+              "a clarification remains available without a partial configuration");
         Json wire={{"ops",Json::array({Json::array({"location","Кухня"}),Json::array({"power_device","Кухня","Свет"}),Json::array({"location","Кабинет"}),Json::array({"power_device","Кабинет","Лампа"})})},{"complete",true}};
         std::string input="У меня кухня и кабинет. Добавь Кухня, Свет, Кабинет, Лампа; оба устройства только включать и выключать. ";
         for(int i=0;i<20;++i)input+="Я описываю существующие помещения и хочу сначала увидеть весь план, без отправки команд и без автоматического применения.\n";
@@ -60,6 +81,9 @@ int main(int argc,char** argv) {
             Json::array({"observe","Кухня","Свет","Брокер",{{"mqtt",{{"topic","home/light/state"},{"format","text"},{"field","power"},{"true_payload","ON"},{"false_payload","OFF"},{"qos",0}}},{"fields",Json::object()}}})})},{"complete",true}};
         const std::string mqttText="Создай Кухня, Свет включать и выключать. MQTT Брокер 127.0.0.1 порт 1883, topic home/light/set, ON включает, OFF выключает. Состояние home/light/state format=text ON/OFF.";
         auto connected=Json::parse(decodeSetupDocument(mqtt.dump(),empty,mqttText));
+        const auto withPower="Создай зону Кухня и устройство Свет с включением и выключением"+mqttText.substr(mqttText.find('.'));
+        check(Json::parse(decodeSetupDocument(mqtt.dump(),empty,withPower)).at("configuration")==connected.at("configuration"),
+              "the preposition before a power capability is not part of the MQTT device name");
         check(connected.at("configuration").at("connections").size()==1&&connected.at("configuration").at("bindings").size()==2&&connected.at("configuration").at("observations").size()==1,"real MQTT config schema accepts explicit semantic connection mapping observation transaction");
         check(store.current()->contentHash()==baseHash,"proposal never saves active ConfigStore");
         auto priorConnection=connected.at("configuration");

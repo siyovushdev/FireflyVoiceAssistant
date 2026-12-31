@@ -61,6 +61,37 @@ int main(int argc,char** argv) {
     try {
         if(argc!=2)throw std::runtime_error("source root required");const std::string root=argv[1];
         const auto empty=config::ConfigLoader::fromFile(root+"/config/empty-home.json");
+        {
+            const std::string input="Создай зону Кухня и устройство Свет с включением и выключением. "
+                "Создай MQTT подключение Брокер: host 127.0.0.1, port 1883, TLS false. "
+                "Включение Света: topic home/kitchen/set, payload ON. Выключение: topic home/kitchen/set, payload OFF. "
+                "QoS 0, retain false. Чтение: topic home/kitchen/state, format text, field power, true_payload ON, false_payload OFF, QoS 0. "
+                "Все подключения относятся к Свету в Кухне.";
+            const auto response=Json::parse(R"({"complete":true,"ops":[{
+                "op":"power_setup","zone":"Кухня","device":"Свет","connection_name":"Брокер",
+                "connection":["mqtt","127.0.0.1",1883,false,null,2000],
+                "commands":["mqtt","home/kitchen/set","ON","home/kitchen/set","OFF",0,false],
+                "observation":["mqtt","home/kitchen/state","ON","OFF",0]}]})");
+            Json request={{"text",input},{"response",response}};
+            const auto result=evaluate(request,empty);
+            check(candidate(result)&&result.at("configuration").at("connections").at(0).at("name")=="Брокер",
+                  "named MQTT broker with explicit host and separate power readback");
+            auto text=input;
+            text.replace(text.find("host"),4,"hostname");
+            request["text"]=text;
+            check(candidate(evaluate(request,empty)),"hostname after broker label is a field name");
+            text.replace(text.find("hostname"),8,"other.invalid, host");
+            request["text"]=text;
+            check(!candidate(evaluate(request,empty)),"conflicting broker and explicit host rejected");
+            request["text"]=input;
+            request["response"]["ops"][0]["connection"][1]="127.0.0.2";
+            check(!candidate(evaluate(request,empty)),"explicit host cannot be replaced by model");
+            request["response"]=response;
+            request["response"]["ops"][0]["observation"].push_back(false);
+            const auto error=evaluate(request,empty).value("error",std::string());
+            check(error.find("observation")!=std::string::npos&&error.find("retain")!=std::string::npos,
+                  "reject retain on readback and tell the model how to retry");
+        }
         for(const std::string list:{"MQTT, HTTP", "HTTP, MQTT", "MQTT, HTTP и Modbus TCP", "HTTP, Modbus TCP, MQTT"}) {
             for(const std::string input:{list+" не используй", "Не используй "+list}) {
                 const auto parsed=setup_source::transports(input);

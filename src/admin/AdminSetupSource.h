@@ -160,6 +160,14 @@ struct Document {
                 auto rest=unit.substr(static_cast<std::size_t>(i->position()+i->length()));auto fold=labels(rest);
                 const auto object=fold.find("устройств");
                 if(object==std::string::npos) {
+                    // A single imperative can introduce both a zone and its device.
+                    // Keep the zone out of the list, including when only it is quoted.
+                    if(fold.find("зону ")==0||fold.find("комнату ")==0) {
+                        const auto join=fold.find(" и ");
+                        if(join==std::string::npos||matches(rest.substr(0,join),zones).size()!=1)continue;
+                        rest=trim(rest.substr(join+std::string(" и ").size()));fold=labels(rest);
+                        if(fold.find("не ")==0||std::regex_search(fold,create))continue;
+                    }
                     if(fold.find("зон")==0||fold.find("комнат")==0||fold.find("подключ")==0||fold.find("действ")==0||fold.find("фраз")==0)continue;
                 } else {
                     const auto end=fold.find_first_of(" :\t",object);if(end==std::string::npos)continue;
@@ -169,7 +177,7 @@ struct Document {
                 // JSON body or quoted payload in the same sentence.
                 auto header=rest;std::smatch capability;
                 const auto headerFold=labels(header);
-                if(std::regex_search(headerFold,capability,std::regex(R"((?:^|[ ,])(?:включать|выключать|включение|выключение|управляется|управлять|подключение|с подключением|без управления|без действий|без зоны|mqtt|http|modbus|которое|который|оно)[ ,:]?)")))
+                if(std::regex_search(headerFold,capability,std::regex(R"((?:^|[ ,])(?:с (?:включением|выключением|таким управлением)|включать|выключать|включение|выключение|управляется|управлять|подключение|с подключением|без управления|без действий|без зоны|mqtt|http|modbus|которое|который|которую|оно)[ ,:]?)")))
                     header.resize(static_cast<std::size_t>(capability.position()));
                 auto declared=quotedNames(header);
                 if(declared.empty()) {
@@ -188,7 +196,7 @@ struct Document {
                     }
                 }
                 for(auto name:declared) {
-                    if(name.empty()||std::any_of(zones.begin(),zones.end(),[&](const std::string& v){return same(v,name);}))continue;
+                    if(name.empty()||(object==std::string::npos&&std::any_of(zones.begin(),zones.end(),[&](const std::string& v){return same(v,name);})))continue;
                     Target declaration{zone,std::move(name)};
                     if(std::none_of(declarations.begin(),declarations.end(),[&](const Target& t){return equal(t,declaration);}))declarations.push_back(std::move(declaration));
                 }

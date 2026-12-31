@@ -407,7 +407,11 @@ inline Json expandPowerSetups(const Json& tuples, config::Catalog catalog, std::
         }
         if(!o.is_null()) {
             Json flat=Json::array({type+"_observe",t[1],t[2],t[3]});
-            if(type=="mqtt") {shape(o,5);if(o[0]!="mqtt")throw std::invalid_argument("Observation transport mismatch");flat.push_back(o[1]);flat.push_back("power");for(int i=2;i<5;++i)flat.push_back(o[i]);}
+            if(type=="mqtt") {
+                if(!o.is_array()||o.size()!=5||o[0]!="mqtt")
+                    throw std::invalid_argument(R"(MQTT observation must be ["mqtt",state_topic,on_payload,off_payload,qos] with exactly 5 items. Only commands have retain.)");
+                flat.push_back(o[1]);flat.push_back("power");for(int i=2;i<5;++i)flat.push_back(o[i]);
+            }
             else if(type=="http") {shape(o,4);if(o[0]!="http")throw std::invalid_argument("Observation transport mismatch");for(int i=1;i<4;++i)flat.push_back(o[i]);}
             else {shape(o,4);if(o[0]!="modbus")throw std::invalid_argument("Observation transport mismatch");for(int i=1;i<4;++i)flat.push_back(o[i]);flat.push_back("power");}
             out.push_back(flat);
@@ -459,11 +463,18 @@ inline void requireSelectedEndpoint(const Json& connection,const std::string& na
     for(std::size_t i=0;i<endpointText.size();++i)if(jsonMask[i])endpointText[i]=' ';
     std::set<std::string> hosts;
     const std::regex hostField(R"((?:^|[ \t\r\n;,(])(host|hostname|адрес брокера|адрес контроллера)[ \t"':=]+([A-Za-z0-9_.-]+))");
-    for(auto i=std::sregex_iterator(endpointText.begin(),endpointText.end(),hostField);i!=std::sregex_iterator();++i)
-        if(!quotedMask[static_cast<std::size_t>(i->position(1))])hosts.insert(i->str(2));
+    std::set<std::size_t> hostKeys;
+    for(auto i=std::sregex_iterator(endpointText.begin(),endpointText.end(),hostField);i!=std::sregex_iterator();++i) {
+        const auto key=static_cast<std::size_t>(i->position(1));
+        if(quotedMask[key])continue;
+        hostKeys.insert(key);
+        hosts.insert(i->str(2));
+    }
     const std::regex brokerField(R"((?:^|[ \t\r\n;,(])(брокер)[ \t"':=]+([A-Za-z0-9_.-]+))");
     for(auto i=std::sregex_iterator(endpointText.begin(),endpointText.end(),brokerField);i!=std::sregex_iterator();++i) {
         if(quotedMask[static_cast<std::size_t>(i->position(1))])continue;
+        // In "Брокер: host 127.0.0.1" the matched host key is not another address.
+        if(hostKeys.count(static_cast<std::size_t>(i->position(2))))continue;
         // "Брокер: topic ..." references an existing connection named Брокер.
         // Its following setting key is not a DNS host. Explicit host/hostname
         // declarations are scanned separately, including "Брокер host ...".
@@ -545,6 +556,8 @@ inline void validatePowerSources(const Json& operations,config::Catalog catalog,
     if(targets.empty())targets=created;
     std::vector<std::string> zones;
     for(const auto& room:original.at("rooms"))zones.push_back(room.at("name"));
+    // A zone-only answer has no device tuples from which to recover the new zone names.
+    for(const auto& t:operations)if(t.is_array()&&t.size()==2&&t[0]=="location"&&t[1].is_string())zones.push_back(t[1]);
     for(const auto& device:original.at("devices")) {
         std::string zone;for(const auto& room:original.at("rooms"))if(device.at("room_id")==room.at("id"))zone=room.at("name");
         setup_source::Target target{zone,device.at("name")};
@@ -670,7 +683,7 @@ Make only the requested changes. Respect exclusions. A description such as у м
 If information is missing return {"question":"specific short Russian question"}. If unsupported return {"unsupported":"short Russian reason"}. Otherwise return complete=true and an ops array, at most 12 operations. Never output a partial plan. Preserve ALL existing CATALOG objects.
 For each NEW device with ON/OFF use ONE object with these keys: op="power_setup", zone=exact zone name, device=exact device name, connection, commands, observation. This one object creates the zone if missing, device, connection, ON/OFF commands and optional readback. Do not emit extra zone/device operations.
 A complete JSON syntax example for ONE fictitious MQTT device, NOT user facts:
-{"complete":true,"ops":[{"op":"power_setup","zone":"Example room","device":"Example lamp","connection":["mqtt","example.invalid",1883,false,null,2000],"commands":["mqtt","example/set","ON","example/set","OFF",0,false],"observation":null}]}
+{"complete":true,"ops":[{"op":"power_setup","zone":"Example room","device":"Example lamp","connection_name":"Example broker","connection":["mqtt","example.invalid",1883,false,null,2000],"commands":["mqtt","example/set","ON","example/set","OFF",0,false],"observation":["mqtt","example/state","ON","OFF",0]}]}
 For multiple devices put multiple complete objects into ops, separated by commas. Every object member has a quoted key, a colon and a value. Do not output positional values inside curly braces. Arrays use square brackets; no parentheses. Copy the actual names and values from INPUT_DATA, never copy example values.
 The connection value is either an array for a NEW connection or the exact name string of a matching existing CATALOG connection. Never modify an existing connection to fit a new endpoint. A new connection is named after the new device automatically; do not invent a connection name. Use optional connection_name only if the user explicitly named a new connection.
 Connection arrays (timeout in milliseconds, default 2000):
@@ -683,7 +696,7 @@ commands is one array, always ON then OFF:
 ["http",method,on_path,on_body_object,off_path,off_body_object,status]
 ["modbus",write_function,address,data_type,on_value,off_value]
 observation is null if no readback was supplied, otherwise:
-["mqtt",state_topic,on_payload,off_payload,qos]
+["mqtt",state_topic,on_payload,off_payload,qos] exactly 5 items. End with QoS. Only commands have retain. Format text and field power are implicit.
 ["http",GET_path,fields_object,status]
 ["modbus",read_function,address,data_type]
 Keep every numeric value exactly as specified, including address 0. unit_id belongs to connection; address belongs to commands and observation. Modbus functions 1/2/5 use data_type "boolean" and JSON true/false; functions 3/4/6 require explicit uint16/int16. RTU parity none/even/odd; one stop bit means 1. Eight data bits are fixed, not an extra array element.
@@ -717,12 +730,15 @@ inline std::string decodeSetupDocument(std::string_view raw, config::Catalog cat
     wire["ops"]=setup_document::expandPowerSetups(wire["ops"],catalog,&derivedConnectionNames);
     for(auto& operation:wire["ops"])operation=setup_document::transportTuple(operation);
     const bool connectionPlan=std::any_of(wire.at("ops").begin(),wire.at("ops").end(),[](const Json& op){return op.is_array()&&!op.empty()&&op[0].is_string()&&(op[0]=="connection"||op[0]=="binding"||op[0]=="observe");});
-    if(connectionPlan||setup_document::named(input,"MQTT")||setup_document::named(input,"HTTP")||setup_document::named(input,"Modbus"))
+    const auto folded=detail::lowercase(input);
+    const bool zonesOnly=std::all_of(wire.at("ops").begin(),wire.at("ops").end(),[](const Json& op){
+        return op.is_array()&&op.size()==2&&op[0]=="location";
+    });
+    if((zonesOnly&&setup_document::powerPair(folded))||connectionPlan||setup_document::named(input,"MQTT")||setup_document::named(input,"HTTP")||setup_document::named(input,"Modbus"))
         setup_document::validatePowerSources(wire["ops"],catalog,input);
     if ((input.size()>1800||connectionPlan||wire.contains("complete")) &&
         (!wire.contains("complete")||!wire.at("complete").is_boolean()||wire.at("complete")!=true))
         throw std::invalid_argument("incomplete_setup_document: модель должна подтвердить обработку всего запроса; частичный план отклонён");
-    const auto folded=detail::lowercase(input);
     const bool deferred=folded.find("не настраива")!=std::string::npos||folded.find("без подключ")!=std::string::npos||
         folded.find("подключений пока не")!=std::string::npos||folded.find("подключения потом")!=std::string::npos||folded.find("пока не подключ")!=std::string::npos;
     if(!connectionPlan&&!deferred&&folded.find("подключ")!=std::string::npos&&

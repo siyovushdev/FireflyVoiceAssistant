@@ -125,6 +125,47 @@ void localPowerCommands(Json doc) {
     refuse("можешь включить вечером свет на кухне?","A");
     refuse("почини свет на кухне","A");
     refuse("не включай вентилятор","E");
+
+    // Two lights share the office. Excluding the lamp must leave the sconce on the plan.
+    auto office = doc;
+    office["rooms"][1]["name"] = "Кабинет";
+    office["rooms"][1]["speech"] = {{"mentions",{"кабинет","кабинете"}},{"locations",{"в кабинете"}}};
+    office["devices"][1]["name"] = "Лампа";
+    office["devices"][1]["spoken_aliases"] = {"лампа"};
+    auto sconce = office["devices"][1];
+    sconce["id"] = "wall_sconce"; sconce["name"] = "Бра"; sconce["spoken_aliases"] = {"бра"};
+    office["devices"].push_back(sconce);
+    runtime.apply(admin_test::catalog(office));
+    warm = model.prompt;
+    const std::string lightLamp = "Слушай, зажги лампу в кабинете";
+    const std::string exceptLamp = "Включи весь свет, кроме лампы в кабинете";
+    single(lightLamp,"C",lampOn);
+    refuse(lightLamp,"D");
+    refuse("Слушай, не зажигай лампу в кабинете","C");
+    refuse("Слушай, зажги лампу в кабинете вечером","C");
+    refuse("Включи свет на кухне и слушай, зажги лампу в кабинете","A,C");
+    check(run(exceptLamp,"A,G").groupActions == std::vector<GenericAction>{on,GenericAction("action_on","wall_sconce",{})},
+          "device exception removed other lights in the same room");
+    single("Включи весь свет, кроме кабинета","A",on);
+    for (const auto* raw : {"A","A,C","A,C,G","A,H"}) refuse(exceptLamp,raw);
+    refuse("Включи весь свет, кроме лампы на кухне","A,G");
+    refuse("Включи весь свет, кроме лампы в кабинете завтра","A,G");
+    refuse("Включи весь свет, кроме лампы в кабинете и на кухне","A,G");
+    refuse("Включи весь свет, кроме вентилятора в кабинете","A,C,G");
+    office["devices"][3]["spoken_aliases"] = {"бра","лампа"};
+    runtime.apply(admin_test::catalog(office));
+    warm = model.prompt;
+    refuse(lightLamp,"C");
+    refuse(exceptLamp,"A,G");
+    office["devices"][3]["name"] = "Лампа";
+    office["devices"][3]["spoken_aliases"] = {"бра"};
+    runtime.apply(admin_test::catalog(office));
+    warm = model.prompt;
+    refuse(exceptLamp,"A,G");
+    refuse(exceptLamp,"A");
+    runtime.apply(admin_test::catalog(doc));
+    warm = model.prompt;
+
     const auto group = run(both,"A,D",ExecutionIntent::Playground);
     check(group.groupExecutions.size() == 2 && group.groupExecutions[0].success &&
           group.groupExecutions[1].success && runtime.history().size() == 2, "compact group execution");
@@ -300,6 +341,8 @@ void aiFirstCommands(const Json& doc) {
     single("Да будет свет на кухне!", "[[1,1]]", on);
     single("Можешь включить свет на кухне, пожалуйста?", "[[1,1]]", on);
     single("погаси свет везде кроме спальни", "[[1,0]]", off);
+    single("Слушай, зажги торшер в спальне", "[[2,1]]", lampOn);
+    single("Погаси весь свет, кроме торшера в спальне", "[[1,0]]", off);
     single("выключи вентилятор", "[[3,0]]", GenericAction("action_off","ventilator",{}));
     const auto preview = run(both, "[[1,1],[2,0]]");
     check(preview.groupActions == std::vector<GenericAction>{on,lampOff} && !preview.execution &&
@@ -333,6 +376,8 @@ void aiFirstCommands(const Json& doc) {
     refuse(both, "[[1,1],[1,0]]");
     refuse("выключи весь свет", "[[1,0],[2,0],[3,0]]");
     refuse("погаси свет везде кроме спальни", "[[1,0],[2,0]]");
+    refuse("Слушай, не включай торшер в спальне", "[[2,1]]");
+    refuse("Погаси весь свет, кроме торшера в спальне", "[[1,0],[2,0]]");
 
     const auto group = run("выключи свет на кухне и включи торшер", "[[1,0],[2,1]]", ExecutionIntent::Playground);
     check(group.groupActions == std::vector<GenericAction>{off,lampOn} && group.groupExecutions.size() == 2 &&
@@ -532,6 +577,16 @@ int main(int argc, char** argv) {
         check(Json::parse(worker.handle(Json{{"method","apply"},{"configuration",doc}}.dump()))["ok"], "worker apply");
         const auto response = Json::parse(worker.handle(Json{{"method","test"},{"text","да будет свет на кухне"},{"execute",false}}.dump()));
         check(response["language_route"] == "LLM_POWER_INTENT" && response["llm"]["invoked"] == true && response["execution"].is_null(), "full JSON diagnostics");
+        for (const bool cloud : {false,true}) for (const bool on : {false,true}) {
+            const auto id = on ? "action_on" : "action_off";
+            const auto prompt = admin::languageProfilePrompt(catalog, "action", id, false, cloud);
+            const auto begin = prompt.find(R"({"aliases":[)");
+            check(begin != std::string::npos, "power language example missing");
+            const auto example = prompt.substr(begin, prompt.find('}',begin) - begin + 1);
+            const auto aliases = Json::parse(admin::decodeLanguageProfile(example,catalog,"action",id)).at("aliases");
+            check(aliases.size() == 8 && example.find(on ? "вруби" : "выруби") != std::string::npos &&
+                  example.find(on ? "выруби" : "вруби") == std::string::npos, "mixed or invalid power language example");
+        }
         const auto off = Json::parse(admin::decodeLanguageProfile(
             R"({"aliases":["выключи","выключите","выключить","отключи","отключите","отключить","выруби","вырубай"]})",
             catalog, "action", "action_off"));
