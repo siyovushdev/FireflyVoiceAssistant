@@ -32,7 +32,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080 firefly@192
 
 Keep the tunnel open and visit `http://127.0.0.1:18080/`. Browsing does not pause voice. Starting **AI Настройка** pauses command processing. Local Setup temporarily transfers resources to Admin Qwen. **Завершить настройку без Apply** restores Runtime without applying the draft. **Сохранить и применить** changes the active configuration. Do not use production as an offline test backend.
 
-For live Vue edits on the PC and incremental builds on the development board, see [Быстрые изменения на Firefly](docs/firefly-development.md).
+For live Vue edits on the PC and incremental builds on the development board, see [Быстрые изменения на Firefly](docs/firefly-development.md). For board-level recovery after a system freeze, see [Аппаратный Watchdog на RK3588S](docs/rk3588s-watchdog.md).
 
 ## Quick PC verification
 
