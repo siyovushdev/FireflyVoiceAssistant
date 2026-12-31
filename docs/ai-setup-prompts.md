@@ -2,6 +2,12 @@
 
 AI Setup uses the existing local Qwen3-4B W8A8 Admin4096 model. It prepares a private draft. A user reviews the proposed configuration and explicitly applies it; planning does not execute devices.
 
+## Speech forms for new objects
+
+After the model proposes the plan, the server asks for the speech forms of two to four new rooms and devices together. The request contains their names. The server checks the number and order of replies, validates each form against its name and runs the normal profile checks. If the combined response fails, the server requests individual forms within the existing time and call limits.
+
+New standard power actions reuse eight checked phrases per direction. The profile decoder validates them against the action assignment and preserves any existing phrases. Custom actions and explicit requests for suggestions still use the selected model.
+
 ## Input and context
 
 The application accepts up to 12,000 Unicode code points / 48,000 UTF-8 bytes, including multiline pasted text. This is an input-storage limit, not a promise that every document fits the model context. There is no silent truncation. The existing compiled model context remains 4096 tokens, including instructions, relevant catalog, input and reserved answer.

@@ -83,7 +83,7 @@ Read each harness before executing it. The Python unit-test entry points above m
 
 Point `RKLLM_ROOT` at the matching Linux/aarch64 RKLLM 2.0.0 header and library in a fresh build directory. CMake checks the pair by SHA-256. This build uses the Instruct chat template without a thinking prefix. Pass the same regular file `Qwen3-4B-Instruct-2507_W8A8_RK3588_3core_v2.rkllm` to both `--model` and `--admin-model`. Its size is 4,821,162,140 bytes and its SHA-256 is `e16013bc78bf439f8c98f9be4867f5487fc2a58973a9ab94bb848ac38d42257c`.
 
-Verify a command, a private AI Setup draft and the return to commands on the target. Runtime (1024) and AI Setup (4096) load in turn. Keep the two original RKLLM 1.3 models for the packaged release and rollback.
+Verify a command, a private AI Setup draft and the return to commands on the target. With matching paths and at least 6 GiB available to the process, expect one model verification and one RKLLM initialization on startup. Check the log for a single `init_ms` and transitions between `context=1024` and `context=4096` without another load. Compare the same commands before entry and after cancelling the draft. Measure process startup separately from session entry, draft generation and return to commands. Keep the two original RKLLM 1.3 models for the packaged release and rollback.
 
 ## Native aarch64 production build
 

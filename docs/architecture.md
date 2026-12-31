@@ -39,7 +39,9 @@ An accepted command can set **Predicted** state. Only a validated independent ob
 
 [Model settings](cloud-models.md) select independent command and AI Setup profiles. With cloud support enabled, `SelectableModel` routes model requests through the same decoders and guards as local inference. `/api/ai/models` changes the selection between requests. A cloud Setup session blocks commands and keeps local Runtime loaded for validation and restoration.
 
-Local [Resource-Aware Setup](m19-resource-aware-setup.md) blocks new commands, drains voice and releases command STT/VAD and Runtime RKLLM before loading Admin4096 under the 6 GiB admission and 1 GiB reserve policies. The single RKLLM owner guard applies within the process. Operators must preserve exclusive NPU and microphone access across processes.
+Local [Resource-Aware Setup](m19-resource-aware-setup.md) blocks new commands, drains voice and releases command STT/VAD. With RKLLM 2 and identical model paths, the assistant verifies the W8A8 file at startup and allocates one 4096-token engine if the 6 GiB admission check passes. Commands still have a 1024-token limit. Switching profiles clears the entire KV cache, installs the new prompt and restores the appropriate limits and deadlines. The 1 GiB reserve remains mandatory.
+
+With separate model paths, the legacy SDK or insufficient memory at startup, Runtime uses its original 1024-token engine. Entering local Setup then releases that engine and checks the 6 GiB admission threshold before loading Admin4096. The single RKLLM owner guard applies within the process. Operators must preserve exclusive NPU and microphone access across processes.
 
 [AI Setup](ai-setup-prompts.md) validates proposed operations against the request and catalog in a private, versioned draft. For each device, the server checks the proposed transport, ON/OFF mappings and independent readback against the supplied details. Unresolved questions block Apply. Planning and review issue no device commands.
 
