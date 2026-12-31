@@ -243,12 +243,30 @@ public:
                     const auto accepted=Json::parse(acceptCopilotProposal(data_["configuration"].dump(),proposal.dump()));
                     const auto previous=data_["configuration"];
                     data_["configuration"]=accepted.at("configuration");
+                    Json added={{"rooms",Json::array()},{"devices",Json::array()}};
                     for (const auto* category:{"rooms","devices"}) for (const auto& entity:data_["configuration"].at(category)) {
                         bool existed=false;
                         for (const auto& old:previous.at(category)) if (old.at("id")==entity.at("id")) existed=true;
-                        if (!existed) {data_["focus"].push_back(entity.at("id"));if(std::string(category)=="rooms")contextLocation=entity.at("id").get<std::string>();}
+                        if (!existed) {
+                            added[category].push_back(entity.at("id"));
+                            data_["focus"].push_back(entity.at("id"));
+                            if(std::string(category)=="rooms")contextLocation=entity.at("id").get<std::string>();
+                        }
                     }
                     if(data_["focus"].size()>32) throw std::runtime_error("setup_focus_limit: уточните объекты");
+                    Json profiles;
+                    const auto count=added["rooms"].size()+added["devices"].size();
+                    if(count>=2 && count<=4 && languageCalls<10 && Clock::now()-begin<=std::chrono::seconds(345)) {
+                        if(cancellationRequested())throw std::runtime_error("setup_cancelled");
+                        data_["progress"]["phase"]="language_profile";persist();
+                        ++languageCalls;
+                        try {
+                            profiles=invoke({{"method","setup_forms"},{"configuration",data_["configuration"]},
+                                {"rooms",added["rooms"]},{"devices",added["devices"]}}).at("suggestion");
+                        } catch(const std::exception&) {
+                            // An incomplete or misaligned group falls back to individual proposals below.
+                        }
+                    }
                     // New language remains editable draft data; never overwrite an
                     // existing entity's manually reviewed forms.
                     for (const auto* category:{"rooms","devices","actions"}) {
@@ -266,16 +284,23 @@ public:
                                 data_["language_warning"]="Основной план готов. Для оставшихся объектов сохранены базовые речевые формы; дополнительные варианты можно подготовить отдельно.";
                                 break;
                             }
-                            if(++languageCalls>10) { data_["language_warning"]="Лимит предложений языка: остальные поля доступны вручную."; break; }
                             try {
-                                data_["progress"]["phase"]="language_profile";persist();
-                                auto language=invoke({{"method","language_profile"},{"configuration",data_["configuration"]},
-                                    {"entity",std::string(category)=="rooms"?"location":std::string(category)=="devices"?"device":"action"},{"id",entity.at("id")},
-                                    {"initial_location",std::string(category)=="rooms"}});
+                                const auto id=entity.at("id").get<std::string>();
+                                Json profile;
+                                if(std::string(category)=="actions") {
+                                    const auto standard=setupPowerProfile(config::ConfigLoader::fromJson(snapshot.dump()),id);
+                                    if(!standard.empty())profile=Json::parse(standard);
+                                } else if(profiles.contains(category))profile=profiles.at(category).at(id);
+                                if(profile.is_null()) {
+                                    if(++languageCalls>10) { data_["language_warning"]="Лимит предложений языка: остальные поля доступны вручную."; break; }
+                                    data_["progress"]["phase"]="language_profile";persist();
+                                    profile=invoke({{"method","language_profile"},{"configuration",data_["configuration"]},
+                                        {"entity",std::string(category)=="rooms"?"location":std::string(category)=="devices"?"device":"action"},{"id",id},
+                                        {"initial_location",std::string(category)=="rooms"}}).at("suggestion");
+                                }
 
                                 auto next=data_["configuration"];
                                 for(auto& target:next.at(category)) if(target.at("id")==entity.at("id")) {
-                                    const auto& profile=language.at("suggestion");
                                     if(std::string(category)=="rooms") {
                                         target["speech"]["mentions"]=profile.at("mentions");target["speech"]["locations"]=profile.at("locations");
                                         target["metadata"]["aliases"]=profile.at("aliases");

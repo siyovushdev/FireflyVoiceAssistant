@@ -15,6 +15,8 @@ std::string templatesJson();
 // It replaces only the generated "в + name" placeholder, never reviewed profiles.
 std::string languageProfilePrompt(config::Catalog, std::string_view entity, std::string_view id, bool initialLocation = false, bool cloud = false);
 std::string decodeLanguageProfile(std::string_view raw, config::Catalog, std::string_view entity, std::string_view id, bool initialLocation = false);
+// For newly created standard actions only. An empty result requests normal inference.
+std::string setupPowerProfile(config::Catalog catalog, std::string_view id);
 std::string draftPrompt(std::string_view entity, std::string_view group);
 std::string decodeDraftGroup(std::string_view raw, std::string_view entity, std::string_view group);
 std::string planPrompt();
