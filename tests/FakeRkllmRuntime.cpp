@@ -14,6 +14,7 @@ int rkllm_init(LLMHandle* handle, RKLLMParam* param, RKLLMCallback* callback) {
     ++stub.init;
     if (stub.failInit || std::getenv("FIREFLY_TEST_INIT_FAIL")) return -9;
     stub.callbacks = *callback;
+    stub.maxContextLen = param->max_context_len;
     stub.settings = param->top_k == 1 && param->top_p == 1 && param->temperature == 0.1f &&
         param->max_new_tokens == firefly::RkllmResponseTokens && param->max_context_len == 1024 && param->repeat_penalty == 1 &&
         param->frequency_penalty == 0 && param->presence_penalty == 0 && param->skip_special_token;

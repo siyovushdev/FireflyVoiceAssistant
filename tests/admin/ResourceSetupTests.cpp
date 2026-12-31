@@ -127,6 +127,71 @@ void transitions(const std::string& root) {
     firefly::RkllmConfig config; config.modelPath = "second"; config.systemPrompt = "frozen";
     check(error([&] { firefly::RkllmEngine second(config); }) == "rkllm_owner_busy" && stub.init == inits, "second owner rejected before vendor allocation");
 }
+#ifdef FIREFLY_RKLLM_2
+void sharedTransitions() {
+    Rig r;
+    r.memory.availableKiB = 6 * SetupResources::GiBKiB;
+    const auto inits = stub.init;
+    int verified = 0;
+    RuntimeModel model("shared", "shared", r.resources, [&](const std::string& path) {
+        check(path == "shared" && stub.init == inits, "shared weights verified before vendor allocation");
+        ++verified;
+    });
+    model.useContext("frozen");
+    check(stub.maxContextLen == 4096 && verified == 1, "one verified 4096 allocation at the admission boundary");
+    const auto runtimeTemplate = stub.system;
+    const std::vector<std::string> refresh{"clear:0", "template", "bootstrap", "clear:1"};
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        stub.events.clear();
+        model.enterSetup();
+        check(stub.events == refresh && stub.system != runtimeTemplate, "Admin replaces the entire command KV");
+        const auto runs = stub.run;
+        check(!error([&] { model.infer("команда"); }).empty() &&
+              !error([&] { model.inferCommand("включи свет", "{}"); }).empty() && stub.run == runs,
+              "both command APIs blocked before inference on the shared Admin handle");
+        stub.refreshBootstrapTokens = 2800;
+        model.useAdminDocumentContext("private draft", 768);
+        check(model.contextTokens() == 2800 && !model.inferAdmin("Process INPUT_DATA").empty() &&
+              stub.outputBudgets.back() == 768, "shared Admin admits the full document profile");
+        stub.refreshBootstrapTokens = 565;
+        stub.events.clear();
+        model.leaveSetup("frozen");
+        check(stub.events == refresh && stub.system == runtimeTemplate, "Runtime replaces the entire private draft KV");
+        check(!error([&] { model.inferAdmin("request"); }).empty() &&
+              !model.inferCommand("включи свет", "{}").empty() && stub.outputBudgets.back() == 128,
+              "restoration admits only commands with their original budget");
+    }
+    check(stub.init == inits + 1 && stub.activeHandles == 1 && verified == 1, "two cycles share one verified initialization");
+    stub.fault = firefly_test::Fault::CacheSize; // Fake reports 1025 cached tokens.
+    const auto overflow = error([&] { model.inferCommand("включи свет", "{}"); });
+    stub.fault = firefly_test::Fault::None;
+    check(!overflow.empty() && !model.ready(), "shared Runtime still enforces the logical 1024 limit");
+}
+void sharedMemoryGuards() {
+    {
+        Rig r;
+        r.memory.availableKiB = 6 * SetupResources::GiBKiB - 1;
+        RuntimeModel model("shared", "shared", r.resources, [](const auto&) {});
+        model.useContext("frozen");
+        check(stub.maxContextLen == 1024 && !model.infer("команда").empty(), "low memory keeps the original command profile");
+    }
+    Rig r;
+    RuntimeModel model("shared", "shared", r.resources, [](const auto&) {});
+    model.useContext("frozen");
+    const auto runs = stub.run;
+    r.memory.availableKiB = SetupResources::GiBKiB - 1;
+    check(error([&] { model.enterSetup(); }) == "admin_memory_reserve_unavailable" && stub.run == runs,
+          "shared entry checks reserve before bootstrap");
+    r.memory.availableKiB = 2 * SetupResources::GiBKiB;
+    model.leaveSetup("frozen");
+    check(!model.infer("команда").empty(), "failed shared entry can restore command processing");
+    model.enterSetup();
+    const auto before = stub.run;
+    r.memory.cgroupHeadroomKiB = SetupResources::GiBKiB - 1;
+    check(error([&] { model.inferAdmin("request"); }) == "admin_memory_reserve_unavailable" && stub.run == before,
+          "shared Admin inference still checks cgroup reserve on a command-originated handle");
+}
+#endif
 void failures(const std::string& root) {
     for (const auto* failure : {"memory", "verify", "init", "bootstrap", "post_init_memory", "post_bootstrap_memory", "release", "drain", "restore"}) {
         Rig r;
@@ -224,6 +289,9 @@ void lateCommandAfterDrainFailure(const std::string& root) {
 int main(int argc, char** argv) {
     try {
         if (argc != 2) return 2;
+#ifdef FIREFLY_RKLLM_2
+        sharedTransitions(); sharedMemoryGuards();
+#endif
         budgetPolicy(); delayedReclaim(); linuxAccounting(); transitions(argv[1]); failures(argv[1]); guardedInference(); lateCommandAfterDrainFailure(argv[1]); failedDestroyIsTerminal(argv[1]);
         check(stub.activeHandles == 0 && stub.peakHandles == 1, "all fake vendor handles released");
         std::cout << "PASS " << checks << " resource/setup checks (fake RKLLM only)\n";

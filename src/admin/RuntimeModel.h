@@ -22,7 +22,7 @@ public:
     static constexpr char AdminModelSha256[] = "58e8e74d8f129ea6f68b8e2101aae65d512668f46bb847a89e88a6a6d6094e5b";
 #endif
     // Admin always requires an explicit path. RKLLM 2.0 can use the same
-    // weights for both profiles, with a separate context at each init.
+    // verified weights for both profiles, clearing all KV between them.
     explicit RuntimeModel(std::string path, std::string adminPath = {},
                           std::shared_ptr<SetupResources> resources = std::make_shared<SetupResources>(),
                           std::function<void(const std::string&)> verify = verifyAdminModel)
@@ -52,8 +52,19 @@ private:
             firefly::RkllmConfig config;
             config.modelPath = path_; config.systemPrompt = prompt;
             config.verbose = true; config.requestTokenReserve = 128;
+            const auto memory = resources_->checkpoint("runtime_before_load");
+            baselineDma_ = memory.dmaBytes;
+#ifdef FIREFLY_RKLLM_2
+            // Without room for the larger allocation keep the original
+            // command-only engine and admit Setup separately on demand.
+            constexpr auto admission = 6 * SetupResources::GiBKiB;
+            if (path_ == adminPath_ && memory.availableKiB >= admission && memory.cgroupHeadroomKiB >= admission) {
+                verify_(adminPath_);
+                config.sharedProfiles = true;
+            }
+#endif
+            shared_ = config.sharedProfiles;
             configureResources(config);
-            baselineDma_ = resources_->checkpoint("runtime_before_load").dmaBytes;
             try { engine_ = std::make_unique<firefly::RkllmEngine>(std::move(config)); }
             catch (...) {
                 resources_->note("runtime_load_failed");
@@ -82,6 +93,14 @@ public:
         auto lease = resources_->acquire();
         if (poisoned_) throw std::runtime_error("restart_required");
         if (admin_) throw std::runtime_error("setup_busy");
+        const std::string prompt = "Помощник настройки. Только JSON. Ничего не выполняй.";
+        if (shared_ && engine_ && engine_->ready()) {
+            resources_->checkpoint("admin_before_switch", SetupResources::GiBKiB);
+            admin_ = true;
+            try { engine_->switchProfile(true, prompt); }
+            catch (...) { release(); admin_ = false; throw; }
+            return;
+        }
         release();
         resources_->awaitAdmission(6 * SetupResources::GiBKiB);
         resources_->checkpoint("admin_before_verify", 6 * SetupResources::GiBKiB);
@@ -91,7 +110,7 @@ public:
         profile.modelPath = adminPath_; profile.adminProfile = true;
         profile.contextLimit = 4096; profile.requestTokenReserve = 2048;
         profile.requestTimeout = std::chrono::milliseconds(60000);
-        profile.systemPrompt = "Помощник настройки. Только JSON. Ничего не выполняй.";
+        profile.systemPrompt = prompt;
         profile.verbose = true;
         configureResources(profile);
         try { engine_ = std::make_unique<RkllmEngine>(profile); }
@@ -123,7 +142,20 @@ public:
     void leaveSetup(const std::string& prompt) override {
         auto lease = resources_->acquire();
         resources_->note("before_restore");
-        try { release(); admin_ = false; useContextLocked(prompt); }
+        try {
+            if (shared_ && engine_ && engine_->ready()) {
+                // A failed admission can request restore before any switch.
+                if (admin_) {
+                    admin_ = false;
+                    try { engine_->switchProfile(false, prompt); }
+                    catch (...) { release(); throw; }
+                } else useContextLocked(prompt);
+            } else {
+                release();
+                admin_ = false;
+                useContextLocked(prompt);
+            }
+        }
         catch (...) { resources_->note("restore_failed"); throw; }
         resources_->note("after_restore");
     }
@@ -146,23 +178,27 @@ public:
     bool ready() const override { return engine_ && engine_->ready(); }
     std::string inferCommand(std::string_view text, std::string_view contract) override {
         auto lease = resources_->acquire();
+        if (admin_) throw std::runtime_error("setup_in_progress");
         if (!engine_) throw std::runtime_error("Model unavailable");
         return engine_->inferCommand(text, contract);
     }
     std::string infer(std::string_view text) override {
         auto lease = resources_->acquire();
+        if (admin_) throw std::runtime_error("setup_in_progress");
         if (!engine_) throw std::runtime_error("Model unavailable");
         return engine_->infer(text);
     }
 private:
     void configureResources(RkllmConfig& profile) {
-        profile.resourcePhase = [this, admin = profile.adminProfile](std::string_view phase) {
+        profile.resourcePhase = [this, dedicatedAdmin = profile.adminProfile](std::string_view phase) {
+            const bool admin = dedicatedAdmin || admin_;
             if (!admin && phase.find("inference") != std::string_view::npos) return;
             resources_->checkpoint(std::string(admin ? "admin_" : "runtime_") + std::string(phase),
-                (admin && phase == "before_init" ? 6 : 1) * SetupResources::GiBKiB);
+                ((admin || shared_) && phase == "before_init" ? 6 : 1) * SetupResources::GiBKiB);
         };
     }
     void release() {
+        shared_ = false;
         if (!engine_) return;
         resources_->note("before_destroy");
         try {
@@ -173,7 +209,7 @@ private:
         } catch (...) { poisoned_ = true; resources_->note("destroy_failed"); throw; }
         std::cerr << "MODEL_RELEASED profile=" << (admin_ ? "admin4096" : "runtime1024") << '\n';
     }
-    bool admin_ = false, poisoned_ = false;
+    bool admin_ = false, poisoned_ = false, shared_ = false;
     std::string path_;
     std::string adminPath_;
     std::unique_ptr<firefly::RkllmEngine> engine_;

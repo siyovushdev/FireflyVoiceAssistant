@@ -14,6 +14,7 @@ struct Stub {
     std::atomic<bool> running{false}, aborted{false};
     int init = 0, run = 0, clear = 0, destroy = 0, abort = 0;
     int activeHandles = 0, peakHandles = 0;
+    int maxContextLen = 0;
     int destroyAttempts = 0;
     bool failInit = false, failDestroy = false;
     std::function<void()> onInit, onDestroy, onRun;

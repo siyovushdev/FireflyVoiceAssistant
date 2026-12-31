@@ -144,7 +144,7 @@ struct RkllmEngine::Impl {
         infer.keep_history = 0;
         // Admin bootstrap only establishes system KV; its answer is discarded.
         // One token avoids spending a full draft budget on the empty bootstrap.
-        infer.max_new_tokens = !ready && (config.adminProfile || responseTokens > RkllmResponseTokens) ? 1 : responseTokens;
+        infer.max_new_tokens = !ready && (config.adminProfile || config.sharedProfiles || responseTokens > RkllmResponseTokens) ? 1 : responseTokens;
         resetOutput();
         const auto start = Clock::now();
         const bool documentProfile = config.adminProfile && responseTokens == 768 && config.requestTokenReserve == 128;
@@ -199,6 +199,20 @@ struct RkllmEngine::Impl {
         callbackFailed = false;
         finished = false;
     }
+    void install(const std::string& value, int budget, int reserve) {
+        responseTokens = budget;
+        config.requestTokenReserve = reserve;
+        ready = false;
+        resetOutput();
+        requireSuccess(rkllm_clear_kv_cache(handle, 0, nullptr, nullptr), "context full KV clear");
+        config.systemPrompt = value;
+        systemChat = "<|im_start|>system\n" + value + "<|im_end|>\n";
+        requireSuccess(rkllm_set_chat_template(handle, systemChat.c_str(),
+            "<|im_start|>user\n", assistantPostfix), "context chat template");
+        (void)run("", "context bootstrap");
+        requireSuccess(rkllm_clear_kv_cache(handle, 1, nullptr, nullptr), "context bootstrap clear");
+        ready = true;
+    }
     void initialize() {
         if ((config.adminProfile && config.contextLimit != 4096) || (!config.adminProfile && config.contextLimit != 1024))
             throw std::invalid_argument("Invalid model profile context");
@@ -223,7 +237,7 @@ struct RkllmEngine::Impl {
         param.frequency_penalty = 0.0f;
         param.presence_penalty = 0.0f;
         param.max_new_tokens = RkllmResponseTokens;
-        param.max_context_len = config.contextLimit;
+        param.max_context_len = config.sharedProfiles ? 4096 : config.contextLimit;
         param.skip_special_token = true;
         param.extend_param.base_domain_id = 0;
         param.extend_param.embed_flash = 1;
@@ -326,30 +340,30 @@ void RkllmEngine::setSystemPrompt(std::string prompt, int responseTokens, int re
     const auto old = impl_->config.systemPrompt;
     const auto oldBudget = impl_->responseTokens;
     const auto oldReservation = impl_->config.requestTokenReserve;
-    const auto install = [&](const std::string& value, int budget, int reserve) {
-        impl_->responseTokens = budget;
-        impl_->config.requestTokenReserve = reserve;
-        impl_->ready = false;
-        impl_->resetOutput();
-        requireSuccess(rkllm_clear_kv_cache(impl_->handle, 0, nullptr, nullptr), "context full KV clear");
-        impl_->config.systemPrompt = value;
-        impl_->systemChat = "<|im_start|>system\n" + value + "<|im_end|>\n";
-        requireSuccess(rkllm_set_chat_template(impl_->handle, impl_->systemChat.c_str(),
-            "<|im_start|>user\n", assistantPostfix), "context chat template");
-        (void)impl_->run("", "context bootstrap");
-        requireSuccess(rkllm_clear_kv_cache(impl_->handle, 1, nullptr, nullptr), "context bootstrap clear");
-        impl_->ready = true;
-    };
-    try { install(prompt, responseTokens, reservation); }
+    try { impl_->install(prompt, responseTokens, reservation); }
     catch (...) {
         const auto failure = std::current_exception();
-        try { install(old, oldBudget, oldReservation); }
+        try { impl_->install(old, oldBudget, oldReservation); }
         catch (...) {
             impl_->ready = false;
             throw std::runtime_error("RKLLM context restoration failed; restart required");
         }
         std::rethrow_exception(failure);
     }
+}
+
+void RkllmEngine::switchProfile(bool admin, std::string prompt) {
+    std::lock_guard<std::mutex> lock(impl_->requestMutex);
+    auto& config = impl_->config;
+    if (!config.sharedProfiles || !impl_->ready || admin == config.adminProfile)
+        throw std::runtime_error("Invalid RKLLM profile transition");
+    if (prompt.empty() || prompt.size() > (admin ? 65536u : 16384u) || prompt.find('\0') != std::string::npos)
+        throw std::invalid_argument("Invalid system context");
+    config.adminProfile = admin;
+    config.contextLimit = admin ? 4096 : RkllmContextTokens;
+    config.requestTimeout = std::chrono::milliseconds(admin ? 60000 : 30000);
+    impl_->lastMetrics = {};
+    impl_->install(prompt, admin ? 768 : RkllmResponseTokens, admin ? 2048 : 128);
 }
 
 int RkllmEngine::contextTokens() const {

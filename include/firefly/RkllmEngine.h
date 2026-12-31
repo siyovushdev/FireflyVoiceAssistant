@@ -35,6 +35,9 @@ struct RkllmConfig {
     // Explicit profile; defaults preserve the command model contract.
     int contextLimit = RkllmContextTokens;
     bool adminProfile = false;
+    // One 4096-token RKLLM 2 allocation. The active profile still enforces
+    // its own input, output and total context limits.
+    bool sharedProfiles = false;
     std::function<void(std::string_view)> progress;
     // Synchronous resource admission/diagnostics, invoked outside vendor callbacks.
     std::function<void(std::string_view)> resourcePhase;
@@ -66,6 +69,8 @@ public:
     // ordinary Admin requests restore 2048. Runtime admission is unchanged.
     void setSystemPrompt(std::string prompt, int responseTokens = RkllmResponseTokens,
                          int requestTokenReserve = 0);
+    // Clears all KV. A failed transition requires a fresh engine.
+    void switchProfile(bool admin, std::string prompt);
     bool ready() const;
     int contextTokens() const;
     InferenceMetrics metrics() const;
