@@ -43,6 +43,9 @@ std::string commandEnvelope(std::string_view original, std::string_view contract
         else quoted += c;
     }
     quoted += '"';
+    // The local power table is already in the system context. Keep the
+    // escaped JSON field, but don't make the model read an empty schema.
+    if (contract == "{}") return "{\"text\":" + quoted + "}";
     std::string schema;
     for (char c : contract) { if (c == '<') schema += "\\u003c"; else schema += c; }
     return "{\"schema\":" + schema + ",\"text\":" + quoted + "}";

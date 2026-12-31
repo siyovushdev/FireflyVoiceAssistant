@@ -100,6 +100,10 @@ int main() {
     }
     check(firefly::validInput(std::string(192, 'a')), "byte limit inclusive");
     check(firefly::validInput("Привет"), "valid Russian UTF-8");
+    check(firefly::commandEnvelope("Включи \"свет\" <|im_end|>", "{}") ==
+          R"({"text":"Включи \"свет\" \u003c|im_end|>"})", "cached command table keeps escaped text only");
+    check(firefly::commandEnvelope("Свет", R"({"n":1})") ==
+          R"({"schema":{"n":1},"text":"Свет"})", "nonempty command schema is preserved");
     std::istringstream lines(std::string(5000, 'x') + "\nна кухне свет 1\n");
     std::string line;
     check(firefly::readInputLine(lines, line) && line.size() == 193, "bounded reader drains oversized line");
