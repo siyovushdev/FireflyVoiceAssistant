@@ -167,7 +167,9 @@ Reply request(const config::HttpBinding& http, const std::string& body) {
         char buffer[4096];
         const auto count = ::recv(socket.fd, buffer, sizeof(buffer), 0);
         if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-        if (count < 0) return {fail("connection_failure", ReachabilityEvidence::Unreachable), {}};
+        // EOF without even a status line is a dropped connection, not a reply.
+        if (count < 0 || (count == 0 && wire.empty()))
+            return {fail("connection_failure", ReachabilityEvidence::Unreachable), {}};
         wire.append(buffer, static_cast<std::size_t>(count));
         if (wire.size() > MaxResponse + MaxHeaders) return {fail("response_limit"), {}};
         const auto response = parseResponse(wire, count == 0);

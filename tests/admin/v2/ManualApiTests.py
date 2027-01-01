@@ -43,6 +43,7 @@ class Handler(socketserver.BaseRequestHandler):
         response = json.dumps({'on': self.server.power}).encode()
         status = b'200 OK'
         if method == 'GET':
+            if self.server.mode == 'close': return  # EOF before any HTTP response bytes.
             if self.server.mode == 'timeout':
                 self.request.recv(1)  # Hold the reply until the HTTP client gives up.
                 return
@@ -155,9 +156,9 @@ class ManualApiTests(ManualApiFixture):
         self.assertIs(before['value'], False)
         self.assertFalse(before['stale'])
         self.equipment.power = True
-        # A TCP timeout invalidates the earlier reading. Even a reply from
+        # A transport failure invalidates the earlier reading. Even a reply from
         # the device cannot restore it if the body contains no usable state.
-        for mode, connectivity in [('timeout', 'unreachable'), ('malformed', 'reachable')]:
+        for mode, connectivity in [('close', 'unreachable'), ('timeout', 'unreachable'), ('malformed', 'reachable')]:
             device = read(mode, 422)
             self.assertEqual(device['connectivity'], connectivity)
             power = device['properties']['power']
@@ -176,7 +177,7 @@ class ManualApiTests(ManualApiFixture):
             expected_action={'target_id': 'device_fan', 'action_id': 'action_off', 'arguments': {}})
         self.assertEqual(status, 200, reply)
         self.assertIs(self.equipment.power, False)
-        self.assertEqual([m for m, _ in self.equipment.requests], ['GET', 'GET', 'GET', 'GET', 'POST'])
+        self.assertEqual([m for m, _ in self.equipment.requests], ['GET'] * 5 + ['POST'])
         self.assertEqual(len(self.api('/api/executions')[1]['executions']), 1)
 
     def test_setup_ownership_and_command_block(self):
