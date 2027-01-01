@@ -147,7 +147,9 @@ Contextual Assist нужен для Zone, Device, Action/Capability и language 
 
 Перед прежним Executor проверяются FastPath, безопасный/валидный результат и точное равенство GenericAction, включая типы scalar arguments. Expected action ничего не разрешает сам по себе. Door target отвергается в этой дорожке; явная ручная команда остаётся в Playground. Результат содержит прежние route/language_route/safety/domain/execution diagnostics. Новый diagnostic source: `admin-device`.
 
-Rejections: `revision_conflict`, `deterministic_required`, `command_rejected`, `expected_action_mismatch`, `explicit_manual_intent_required`. Они дают HTTP 422, `ok:false`, **нулевое hardware execution**. Активный setup блокирует endpoint с HTTP 409. Guard errors возвращаются до Executor; raw model inference для них отсутствует. Предсуществующий Playground endpoint не изменяет полномочия.
+При переключении по показанию панель добавляет в запрос булево поле `expected_power` с исходным состоянием питания. Перед исполнением сервер проверяет, что связь не потеряна и подтверждённое показание ещё свежее и совпадает с ожидаемым. При несовпадении возвращается `stale_power`. Явные «Вкл» и «Выкл» не зависят от исходного состояния и отправляются без этого поля.
+
+Rejections: `revision_conflict`, `stale_power`, `deterministic_required`, `command_rejected`, `expected_action_mismatch`, `explicit_manual_intent_required`. Они дают HTTP 422, `ok:false`, **нулевое hardware execution**. Активный setup блокирует endpoint с HTTP 409. Guard errors возвращаются до Executor; raw model inference для них отсутствует. Предсуществующий Playground endpoint не изменяет полномочия.
 
 Если admission прошёл, но transport вернул ошибку, прежний command envelope может иметь HTTP 200/`ok:true` и `execution.success:false`. UI проверяет **execution**, не HTTP status. Timeout не считается доказательством OFF или невыполненного физического действия; UI сообщает неизвестный результат и не повторяет POST. Binding missing отдельно сообщает, что действие не отправлено.
 

@@ -598,6 +598,22 @@ GenerationResult RuntimeGenerations::Request::process(std::string_view input, ex
         else if (result.command.path == CommandPath::LlmFallback) result.guardError = "deterministic_required";
         else if (!action || result.command.safetyRejected || result.command.domainRejected) result.guardError = "command_rejected";
         else if (result.command.path != CommandPath::FastPath || *action != guard->expectedAction) result.guardError = "expected_action_mismatch";
+        if (result.guardError.empty() && guard->expectedPower.has_value()) {
+            const auto& store = generation->executor->production();
+            const auto device = store.device(guard->expectedAction.targetId());
+            const auto now = store.steadyNowMs();
+            bool matches = false;
+            if (device && !device->observationDisconnected) {
+                const auto it = device->properties.find("power");
+                if (it != device->properties.end()) {
+                    const auto& power = it->second;
+                    matches = power.knowledge == execution::StateKnowledge::Confirmed &&
+                        power.freshnessSteadyMs && *power.freshnessSteadyMs <= now && !execution::isStale(power, now) &&
+                        power.value && *power.value == actions::Scalar(*guard->expectedPower);
+                }
+            }
+            if (!matches) result.guardError = "stale_power";
+        }
         if (!result.guardError.empty()) return result;
     }
     if (execution != execution::ExecutionIntent::None && !owner_.stopping_) {

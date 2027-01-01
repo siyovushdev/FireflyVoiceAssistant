@@ -52,6 +52,9 @@ async function route(name) {
 (async () => {
     await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
     const config = JSON.parse(fs.readFileSync(path.join(root, 'tests/admin/v2/system.json')));
+    // A real room may use the previous sentinel. Both options must stay distinct.
+    config.rooms.find(z => z.id === 'zone_workshop').id = 'none';
+    config.devices.find(d => d.room_id === 'zone_workshop').room_id = 'none';
     config.connections = [{ id: 'connection_mock', name: 'Контроллер участка', type: 'http', enabled: true, timeout_ms: 2000, http: { base_url: `http://127.0.0.1:${mock.address().port}`, base_path: '' } }];
     config.bindings = config.devices.slice(0, 3).flatMap(device => ['on', 'off'].map(action => ({
         target_id: device.id, action_id: 'action_' + action, connection_id: 'connection_mock', executor: 'http',
@@ -175,8 +178,24 @@ async function route(name) {
     await until(async () => (await text()).includes('Измерительный блок'), 'Devices data');
     assert.match(await text(), /Без зоны/);
     assert.equal(await js('document.querySelectorAll(".device-card").length'), 4);
+    await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 844, deviceScaleFactor: 1, mobile: false });
+    await js('document.querySelector(".rooms button").focus()');
+    const roomCount = await js('document.querySelectorAll(".rooms button").length');
+    assert.ok(await js('document.querySelector(".rooms").scrollWidth > document.querySelector(".rooms").clientWidth'), 'Room filter overflows at 320px');
+    for (let i = 1; i < roomCount; ++i) {
+        for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+        assert.ok(await js(`(() => {
+            const node = document.querySelectorAll('.rooms button')[${i}], rect = node.getBoundingClientRect();
+            const row = document.querySelector('.rooms').getBoundingClientRect();
+            return node === document.activeElement && rect.left >= row.left && rect.right <= row.right &&
+                node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        })()`), 'Tab reveals the entire focused room ' + i);
+    }
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await js('[...document.querySelectorAll(".rooms button")].find(b => b.innerText === "Цех").click()');
+    await until(() => js('document.querySelectorAll(".device-card").length === 1 && !!document.querySelector("#tile-device_fan") && document.querySelectorAll(".rooms [aria-pressed=true]").length === 1'), 'Room named none differs from unassigned');
     await js('document.querySelector("[aria-controls=filters]").click()');
-    await js('document.querySelector(".filters select").value = "none"; document.querySelector(".filters select").dispatchEvent(new Event("change", {bubbles:true}))');
+    await js('document.querySelector(".filters select").value = "@unassigned"; document.querySelector(".filters select").dispatchEvent(new Event("change", {bubbles:true}))');
     await until(() => js('document.querySelectorAll(".device-card").length === 1'), 'No-zone filter');
     await js('document.querySelector(".device-card h2 a").click()');
     await until(() => js('location.hash === "#/devices/device_bench"'), 'Device detail');
@@ -185,7 +204,7 @@ async function route(name) {
     assert.doesNotMatch(await text(), /Подтверждено устройством/);
     assert.equal(await js('document.querySelector("nav [aria-current]").textContent.trim()'), 'Устройства');
     await js('document.querySelector(".back-link").click()');
-    await until(() => js('document.querySelector(".filters select")?.value === "none" && document.querySelectorAll(".device-card").length === 1'), 'back restores zone filter');
+    await until(() => js('document.querySelector(".filters select")?.value === "@unassigned" && document.querySelectorAll(".device-card").length === 1'), 'back restores zone filter');
     await js('document.querySelector(".device-card h2 a").click()');
     await until(() => js('location.hash === "#/devices/device_bench"'), 'reopen filtered device');
     const beforeReload = await js('performance.timeOrigin');

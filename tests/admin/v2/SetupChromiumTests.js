@@ -100,6 +100,7 @@ async function checkViewports(page) {
     assert.equal((await api('/api/setup/status')).active, false);
     await until(async () => (await text()).includes('Голосовые команды встанут на паузу'), 'warning before ownership');
     await checkViewports('setup-introduction');
+    await fill('Ваша просьба', 'Текст до начала настройки');
     await click('Начать настройку'); await until(async () => (await api('/api/setup/status')).active, 'setup active');
     await until(() => js('!!JSON.parse(sessionStorage.getItem("firefly-v2-setup-owner") || "{}").token'), 'owner persisted before entry finishes');
     const entryToken = await js('JSON.parse(sessionStorage.getItem("firefly-v2-setup-owner")).token');
@@ -112,6 +113,7 @@ async function checkViewports(page) {
     await until(async () => (await text()).includes('Подготавливаем модель ИИ'), 'reload preparation state');
     await until(() => js('!!document.querySelector(".setup-fields")'), 'same owner after reload');
     assert.equal(await js('JSON.parse(sessionStorage.getItem("firefly-v2-setup-owner")).token'),entryToken);
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), 'Текст до начала настройки');
     assert.doesNotMatch(await text(), /другим браузером|принадлежит другому браузеру/);
     // A separate page without opener has independent sessionStorage.
     const peer = await send('Target.createTarget',{url:url+'/#/setup'});
@@ -160,6 +162,12 @@ async function checkViewports(page) {
     await reloadPage(); await until(() => js('!!document.querySelector(".proposal-card")'), 'long proposal restored');
     assert.equal(await js('document.querySelector(".setup-screen textarea").value'), longPrompt);
     await click('Отклонить'); await until(() => js('!document.querySelector(".proposal-card")'), 'long proposal rejected');
+    const sentBeforeReload = requests.filter(r => r.url.endsWith('/api/setup/message')).length;
+    await fill('Ваша просьба', 'Новая просьба после отклонения');
+    await reloadPage();
+    await until(() => js('!!document.querySelector(".setup-fields:enabled")'), 'new text after rejection');
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), 'Новая просьба после отклонения');
+    assert.equal(requests.filter(r => r.url.endsWith('/api/setup/message')).length, sentBeforeReload, 'no automatic retry');
     await ask('сломанный запрос для исправления');
     await until(async () => (await api('/api/setup/status')).message_incomplete, 'failed message checkpoint');
     await click('Исправить запрос'); await until(async () => !(await api('/api/setup/status')).message_incomplete, 'discard completed');
@@ -272,6 +280,17 @@ async function checkViewports(page) {
     const standalone = draft.devices.find(d => d.name === 'Контроллер стенда'); assert.equal(standalone.room_id, null); assert.equal(standalone.action_ids.length, 0); assert.equal(draft.rooms.length, 4);
     await click('Точные HTTP-параметры: Контроллер стенда'); await click('Настроить подключение вручную'); await until(() => js('!!document.querySelector("dialog .wizard")'), 'non-power B2 fallback'); await click('Отмена');
     console.log('D: insufficient facts never call Copilot; follow-up accumulates explicit contract');
+    await click('Точные HTTP-параметры: Вентилятор');
+    await select('Общее подключение:', 'Создать отдельное подключение для выбранного устройства');
+    await ask(endpoint); await ask('POST /fan {"on":true}'); await ask('POST /fan {"on":false}');
+    assert.match(await js('document.querySelector(".form-section .facts").innerText'), /POST \/fan/);
+    await select('Устройство', 'Телевизор', '.setup-fields .form-section');
+    assert.doesNotMatch(await js('document.querySelector(".form-section .facts").innerText'), /127\.0\.0\.1|POST \/fan/);
+    assert.equal(await js('document.querySelector(".setup-fields .form-section label:last-child select").value'), '');
+    await select('Общее подключение:', 'Создать отдельное подключение для выбранного устройства');
+    await ask('GET /tv, поле on');
+    assert.equal(await js('!!document.querySelector(".proposal-card")'), false, 'no previous device facts');
+    assert.equal((await api('/api/setup/status')).configuration.bindings.length, 0);
     await click('Точные HTTP-параметры: Вентилятор');
     await select('Общее подключение:', 'Создать отдельное подключение для выбранного устройства');
     const copilotBefore = requests.filter(r => r.url.endsWith('/api/admin/copilot')).length;
@@ -398,9 +417,10 @@ async function checkViewports(page) {
     assert.match(await text(),/Modbus RTU.*ttyUSB98765432.*9600/);await click('К общему Review');await until(() => js('[...document.querySelectorAll("dialog button")].some(b=>b.textContent.trim()==="Подтвердить применение"&&!b.disabled)'),'RTU final review');
     await click('Назад к плану');assert.equal((await api('/api/config')).hash,modbusApplied.hash,'unconfirmed RTU stays only in local plan');
     assert.equal(requests.filter(r=>/\/api\/devices\/command$/.test(r.url)).length,0);assert.equal(hardware.length,modbusHttpCalls);assert.equal(tcpBytes,modbusTcpBytes,'Modbus editing/Apply emitted zero bytes to loopback device fixture');assert.equal(tcpConnections,modbusTcpConnections,'Modbus draft/Apply did not open device connection');
-    await checkViewports('setup');
+    await checkViewports('connections');
+    await route('setup'); await checkViewports('setup');
     assert.equal(hardware.length, 1); assert.equal(requests.filter(r=>/\/api\/admin\/copilot/.test(r.url)).length,0,'connectivity never invokes Copilot or its acceptance'); assert.equal(external.length, 0); assert.equal(exceptions.length, 0);
-    fs.writeFileSync(path.join(artifacts, 'results.json'), JSON.stringify({ passed:true, entryReadyMs, cases:['entry-ready','proposal-edit-cancel','voice-append','manual-language-edit','long-document','source-reload','discard-message','cooperative-cancel','modbus-tcp-rtu-draft','modbus-device-ab','modbus-cancel-cas-apply','A','B','C','D','E-malformed','F','contextual','no-zone','non-home','reload'], hardware, tcpConnections, tcpBytes, connectivityAiCalls:0, external, requests:requests.map(r=>({url:r.url,method:r.method})) }, null, 2));
+    fs.writeFileSync(path.join(artifacts, 'results.json'), JSON.stringify({ passed:true, entryReadyMs, cases:['entry-ready','unsent-reload','http-target-change','proposal-edit-cancel','voice-append','manual-language-edit','long-document','source-reload','discard-message','cooperative-cancel','modbus-tcp-rtu-draft','modbus-device-ab','modbus-cancel-cas-apply','A','B','C','D','E-malformed','F','contextual','no-zone','non-home','reload'], hardware, tcpConnections, tcpBytes, connectivityAiCalls:0, external, requests:requests.map(r=>({url:r.url,method:r.method})) }, null, 2));
     console.log('PASS B3 visible AI setup controls; zero hardware before Apply; explicit poll=1 GET; offline');
 })().catch(async error => { console.error(error); if (socket) { try { console.error((await text()).slice(-12000)); await screenshot('failure'); } catch {} } process.exitCode = 1; }).finally(async () => {
     if (socket) socket.close(); mock.closeAllConnections(); await new Promise(resolve => mock.close(resolve));

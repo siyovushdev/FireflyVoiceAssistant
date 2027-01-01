@@ -5,18 +5,15 @@ import { confirmedPower, powerSwitch, unknownPower } from '../adapters/commands.
 import { deviceIcon, deviceStatus } from '../adapters/deviceDisplay.js';
 import { useDeviceCommand } from '../composables/useDeviceCommand.js';
 import { isFavorite } from '../stores/favorites.js';
-import { manual } from '../stores/manual.js';
-import { system } from '../stores/system.js';
 import UiIcon from './UiIcon.vue';
 
 const props = defineProps<{ device: DeviceView }>();
-const { config, busy, blocked, error, send } = useDeviceCommand(props.device.id);
+const { config, busy, canQuick, error, send } = useDeviceCommand(props.device.id);
 const on = computed(() => confirmedPower(props.device));
 const command = computed(() => config.value && powerSwitch(config.value, props.device));
 const issue = computed(() => !!error.value || props.device.availability === 'offline');
 const path = computed(() => '/devices/' + props.device.id);
-const canToggle = computed(() => !blocked.value && !system.pending.value && !manual.dirty.value &&
-    system.status.value?.runtime_ready && !system.stateMismatch.value && !Object.keys(system.errors.value).length);
+const canToggle = computed(() => !busy.value && canQuick.value);
 const directions = computed(() => canToggle.value && config.value && unknownPower(config.value, props.device));
 </script>
 <template>
@@ -29,20 +26,21 @@ const directions = computed(() => canToggle.value && config.value && unknownPowe
                 <small>{{ device.location }}</small>
             </div>
         </div>
-        <button v-if="command && on !== null" class="switch" type="button" role="switch" :aria-checked="on"
+        <button v-if="command && on !== null" :key="String(on)" class="switch" type="button" role="switch" :aria-checked="on"
             :aria-label="device.name + ', ' + device.location" :disabled="!canToggle"
             :title="canToggle ? (on ? 'Выключить' : 'Включить') : 'Быстрое управление недоступно'"
-            @click="canToggle && send(command)"><span></span></button>
+            @click="canToggle && send(command, on)"><span></span></button>
         <div v-else-if="directions" class="direct-power" role="group" :aria-label="device.name + ', ' + device.location">
             <button type="button" class="link" :aria-label="'Вкл · ' + device.name + ', ' + device.location"
-                @click="directions && send(directions.on)">Вкл</button>
+                @click="directions && send(directions.on, null)">Вкл</button>
             <button type="button" class="link" :aria-label="'Выкл · ' + device.name + ', ' + device.location"
-                @click="directions && send(directions.off)">Выкл</button>
+                @click="directions && send(directions.off, null)">Выкл</button>
         </div>
         <RouterLink v-else class="iconbtn" :to="path" :aria-label="'Подробнее об устройстве ' + device.name"><UiIcon name="right" /></RouterLink>
         <div class="foot" role="status">
             <i class="dot" :class="{ on, issue }"></i>
-            {{ busy ? 'Обновляем состояние…' : error || deviceStatus(device) }}
+            {{ busy ? 'Обновляем состояние…' : deviceStatus(device) }}
+            <span v-if="error" class="command-error">{{ error }}</span>
         </div>
     </article>
 </template>
@@ -60,6 +58,7 @@ const directions = computed(() => canToggle.value && config.value && unknownPowe
 .direct-power button { min-width: 44px; min-height: 44px; padding: 0 6px; border: 1px solid var(--line); font-size: 13px; font-weight: 600; color: var(--ink); }
 .direct-power button:hover { color: var(--green); border-color: var(--green); background: var(--mint); }
 .device-card .iconbtn { display: grid; place-items: center; min-height: 44px; }
-.device-card .foot { min-width: 0; }
+.device-card .foot { min-width: 0; flex-wrap: wrap; }
+.command-error { flex-basis: 100%; color: var(--orange); }
 @media (max-width: 760px) { .device-card h2 { font-size: 16px; } }
 </style>

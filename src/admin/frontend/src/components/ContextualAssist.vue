@@ -3,13 +3,14 @@ import { shallowRef } from 'vue';
 import { adminRequest } from '../api/admin.js';
 import { applyLanguage, discardLanguage } from '../adapters/setup.js';
 import { clone } from '../adapters/editing.js';
+import { modelLabels } from '../stores/modelLabels.js';
 import { manual } from '../stores/manual.js';
-import { setupBusy, owned, transitioning, startSetup } from '../stores/setup.js';
+import { setupBusy, cancelBusy, owned, transitioning, startSetup } from '../stores/setup.js';
 import type { WireObject } from '../types/wire.js';
 const props = defineProps<{ entity: WireObject; kind: 'location' | 'device' | 'action' }>();
 const checkpoint = shallowRef<{ before: WireObject; suggested: WireObject } | null>(null);
 async function suggest(schema = false) {
-    if (!owned.value || transitioning.value) return;
+    if (!owned.value || transitioning.value || !modelLabels.value.setup) return;
     await manual.run(async () => {
         const task = manual.task.value;
         if (!task || !String(props.entity.name ?? '').trim()) throw Error('Сначала укажите название.');
@@ -49,9 +50,11 @@ function discard() {
     <section class="form-section ai-assist">
         <template v-if="!owned">
             <p>Для подсказок ИИ начните настройку. На это время голосовые команды встанут на паузу.</p>
-            <button type="button" :disabled="setupBusy" @click="startSetup()">Начать настройку</button>
+            <button type="button" :disabled="setupBusy || cancelBusy" @click="startSetup()">Начать настройку</button>
         </template>
+        <p v-else-if="!modelLabels.setup" class="muted">Ожидаем подтверждения модели ИИ.</p>
         <div v-else class="inline-actions">
+            <p v-if="!modelLabels.localSetup" class="notice warning">Подсказки в облаке · {{ modelLabels.setup }}</p>
             <button type="button" :disabled="transitioning || manual.busy.value || !!checkpoint" @click="suggest()">✨ Заполнить с AI</button>
             <button v-if="kind === 'action'" type="button" :disabled="transitioning || manual.busy.value || !!checkpoint" @click="suggest(true)">Предложить схему действия с AI</button>
         </div>

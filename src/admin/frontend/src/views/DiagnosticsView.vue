@@ -2,14 +2,14 @@
 import { computed, ref } from 'vue';
 import { adminRequest } from '../api/admin.js';
 import { system } from '../stores/system.js';
-import { commandTrace } from '../adapters/commandTrace.js';
+import { diagnosticRecords } from '../adapters/commandTrace.js';
 import CommandTrace from '../components/CommandTrace.vue';
 import RecentActions from '../components/RecentActions.vue';
 import UiIcon from '../components/UiIcon.vue';
 
 const { status, configuration, devices, errors } = system;
 const speechMessage = ref('');
-const trace = computed(() => commandTrace(status.value, configuration.value));
+const records = computed(() => diagnosticRecords(status.value));
 const offline = computed(() => devices.value.filter(d => d.availability === 'offline'));
 const subsystems = computed(() => {
     const details = status.value?.health?.subsystems;
@@ -28,7 +28,7 @@ async function stopSpeech() {
     <div class="split">
         <section class="card">
             <h2>Последняя команда</h2>
-            <CommandTrace v-if="trace" :record="status" :configuration="configuration" />
+            <CommandTrace v-if="records.command" :record="records.command" :configuration="configuration" />
             <p v-else class="muted">Разбор появится после команды.</p>
             <RouterLink class="link" to="/advanced/playground">Проверить фразу <UiIcon name="right" /></RouterLink>
         </section>
@@ -40,14 +40,17 @@ async function stopSpeech() {
                 </div>
             </template>
             <div v-if="offline.length" class="notice warning">
-                Проверьте питание и связь. Нет ответа от
+                Нет свежих данных от
                 <RouterLink v-for="d in offline" :key="d.id" :to="'/devices/' + d.id"> {{ d.name }} · {{ d.location }} </RouterLink>
             </div>
             <RouterLink class="link" to="/states">Данные от устройств <UiIcon name="right" /></RouterLink>
         </section>
         <section class="card">
-            <h2>Голосовые ответы</h2>
-            <p>{{ status?.speech?.state === 'silent' ? 'Выполнение подтверждено, голосовой ответ не требуется' : status?.speech?.state ?? 'Нет данных' }}</p>
+            <h2>Последнее голосовое обращение</h2>
+            <CommandTrace v-if="records.voice" :record="records.voice" :configuration="configuration" />
+            <p v-else class="muted">Голосовых обращений ещё нет.</p>
+            <h3>Голосовые ответы</h3>
+            <p>{{ status?.speech?.state === 'silent' ? 'Голосовой ответ не требуется' : status?.speech?.state ?? 'Нет данных' }}</p>
             <p v-if="status?.speech?.error" class="notice warning">{{ status.speech.error }}</p>
             <button type="button" class="below" @click="stopSpeech">Остановить речь</button>
             <p role="status">{{ speechMessage }}</p>

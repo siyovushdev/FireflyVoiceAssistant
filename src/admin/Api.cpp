@@ -471,7 +471,7 @@ HttpReply Api::handle(std::string_view method, std::string_view path, std::strin
                     // Initial activation/recovery must remain accessible when no
                     // model generation has ever been admitted. Show all entities.
                     previous = Json::parse(next->canonicalJson());
-                    for (const auto* key : {"rooms","devices","actions","bindings","connections","observations"}) previous[key] = Json::array();
+                    for (const auto* key : {"rooms","devices","actions","bindings","connections","observations","retired_ids"}) previous[key] = Json::array();
                     for (const auto* key : {"system","safety","compatibility"}) previous[key] = nullptr;
                 } else previous = active.at("configuration");
             } else throw std::invalid_argument("Unknown diff base");
@@ -636,7 +636,10 @@ HttpReply Api::handle(std::string_view method, std::string_view path, std::strin
                 if (!result.success) status = 422;
             }
         } else if (path == "/api/devices/command") {
-            members(request, {"text", "expected_hash", "expected_action"});
+            if (request.contains("expected_power")) {
+                members(request, {"text", "expected_hash", "expected_action", "expected_power"});
+                if (!request.at("expected_power").is_boolean()) throw std::invalid_argument("Expected power must be boolean");
+            } else members(request, {"text", "expected_hash", "expected_action"});
             request["method"] = "guarded_command";
             reply = impl_->invoke(request);
             if (!reply.value("ok", false)) status = 422;

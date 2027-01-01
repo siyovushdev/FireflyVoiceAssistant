@@ -157,12 +157,14 @@ export function createManualStore(api = adminRequest, read = readApi, refresh = 
         const reviewed = review.value!;
         await run(async stage => {
             let saved: CatalogDto | null = null;
+            let submitted = false;
             try {
                 await checkSetup();
                 const stored = await read('/api/config'), active = (await read('/api/config/active')).active;
                 if (reviewed.inSetup !== !!setup.value?.active || !equalIdentity(stored, reviewed.stored) || !equalIdentity(active, reviewed.active) || active?.generation_id !== reviewed.active?.generation_id || version.value !== reviewed.version || task.value) throw Error('В ходе проверки изменилась конфигурация. Требуется новая проверка.');
                 if (setup.value?.active) {
                     stage('setupApply');
+                    submitted = true;
                     await bridge!.apply();
                     saved = await read('/api/config');
                     base.value = saved; candidate.value = saved.configuration;
@@ -170,6 +172,7 @@ export function createManualStore(api = adminRequest, read = readApi, refresh = 
                     if (reviewed.mode === 'activate') saved = stored;
                     else {
                         stage('save');
+                        submitted = true;
                         saved = await api<CatalogReply>('/api/config', { configuration: reviewed.candidate, expected: identity(reviewed.stored) }, 'PUT');
                     }
                     base.value = saved; candidate.value = saved.configuration;
@@ -182,20 +185,41 @@ export function createManualStore(api = adminRequest, read = readApi, refresh = 
                 outcome.value = 'Изменения применены. Активная версия проверена.';
             } catch (error) {
                 stage('verify');
-                outcome.value = saved ? 'Версия сохранена, но не активирована' : 'Применение не подтверждено';
-                // A lost response is not a reason to repeat Save, Apply or execution.
+                const conflict = !saved && issuesOf(error).some(issue => issue.code === 'revision_conflict');
+                if ((!submitted && !saved) || conflict) {
+                    outcome.value = 'Изменения не сохранены. План остался в этой вкладке.';
+                    throw error;
+                }
+                outcome.value = saved ? 'Сохранение подтверждено. Статус применения неизвестен.' : 'Сохранение и применение не подтверждены.';
+                // A different stored hash alone may belong to another tab. On a
+                // lost save response compare the reviewed document, without retrying.
                 try {
-                    const stored = await read('/api/config'), active = (await read('/api/config/active')).active;
-                    base.value = stored;
+                    const stored = await read('/api/config');
+                    if (!saved && error instanceof AdminError && error.uncertain && stored.revision === reviewed.stored.revision + 1) {
+                        const diff = await api('/api/config/diff', { configuration: reviewed.candidate, base: 'stored' });
+                        if (Array.isArray(diff.changes) && !diff.changes.length && equalIdentity(stored, await read('/api/config'))) {
+                            saved = stored;
+                            base.value = saved; candidate.value = saved.configuration;
+                        }
+                    }
+                    const active = (await read('/api/config/active')).active;
                     if (saved && equalIdentity(active, saved)) outcome.value = 'Активная версия подтверждена после повторного чтения.';
-                    else if (stored.hash !== reviewed.stored.hash) outcome.value = 'Версия сохранена, но не активирована';
-                    if (!equalIdentity(active, stored)) outcome.value += '. Сохранённая и активная версии различаются.';
-                } catch { outcome.value += '. Проверить состояние не удалось; повторите только чтение статуса.'; }
+                    else if (saved && equalIdentity(stored, saved)) outcome.value = 'Версия сохранена, но не активирована.';
+                    if (!equalIdentity(active, stored)) outcome.value += ' Сохранённая и активная версии различаются.';
+                } catch { outcome.value += ' Проверить состояние не удалось. Повторите только чтение статуса.'; }
                 throw error;
             } finally { review.value = null; version.value++; stage('refresh'); await refresh(); }
         });
     }
-    async function reset() { await run(async () => { await checkSetup(); base.value = await read('/api/config'); candidate.value = base.value.configuration; task.value = null; review.value = null; version.value++; importBuffer.value = ''; outcome.value = ''; }, 'refresh'); }
+    async function reset() {
+        await run(async () => {
+            await refreshSetupStatus();
+            if (setup.value?.active) throw Error('Чтобы отбросить локальный план, сначала завершите настройку с ИИ.');
+            base.value = await read('/api/config');
+            candidate.value = base.value.configuration;
+            task.value = null; review.value = null; version.value++; importBuffer.value = ''; outcome.value = '';
+        }, 'refresh');
+    }
     const changes = computed(() => review.value?.mode === 'save' ? readableDiff(review.value.stored.configuration, review.value.candidate) : []);
     const activeChanges = computed(() => review.value?.active ? readableDiff(review.value.active.configuration, review.value.candidate) : []);
     return { base, candidate, task, taskChanged, review, version, busy, voiceBusy, importBuffer, advanced, showReview, issues, outcome, setup, draft, dirty, canConfirm, changes, activeChanges,

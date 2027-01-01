@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UNASSIGNED_ZONE } from '../adapters/zoneFilter.js';
 import { computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { manual } from '../stores/manual.js';
@@ -13,7 +14,7 @@ import UiIcon from '../components/UiIcon.vue';
 
 const route = useRoute(), router = useRouter();
 const { devices, configuration, zones, updatedAt } = system;
-const statuses: Record<string, string> = { favorite: 'Избранное', on: 'Включено', offline: 'Нет связи', changed: 'Изменения в плане' };
+const statuses: Record<string, string> = { favorite: 'Избранное', on: 'Включено', offline: 'Нет свежих данных', changed: 'Изменения в плане' };
 function filterParam(key: string) {
     return computed({
         get: () => typeof route.query[key] === 'string' ? route.query[key] : '',
@@ -24,7 +25,7 @@ const search = filterParam('q'), selectedZone = filterParam('zone'), status = fi
 const filters = filterParam('filters');
 const query = computed(() => search.value.trim().toLocaleLowerCase('ru'));
 const filtered = computed(() => devices.value.filter(device => {
-    if (selectedZone.value && device.locationId !== (selectedZone.value === 'none' ? null : selectedZone.value)) return false;
+    if (selectedZone.value && device.locationId !== (selectedZone.value === UNASSIGNED_ZONE ? null : selectedZone.value)) return false;
     if (!(device.name + ' ' + device.location).toLocaleLowerCase('ru').includes(query.value)) return false;
     if (status.value === 'favorite') return isFavorite(device.id);
     if (status.value === 'on') return confirmedPower(device) === true;
@@ -37,8 +38,8 @@ const choices = computed(() => [...zones.value, ...draftZones.value.filter(z => 
 const changed = computed(() => {
     if (!draft.value || !manual.base.value || status.value && status.value !== 'changed') return [];
     return changedDevices(manual.base.value.configuration, draft.value).map(d => ({
-        id: d.id, name: d.name, zone: d.room_id ?? 'none',
-        location: draftZones.value.find(z => z.id === d.room_id)?.path ?? 'Без зоны',
+        id: d.id, name: d.name, change: d.change, zone: d.room_id ?? UNASSIGNED_ZONE,
+        location: (d.change === 'removed' ? zones.value : draftZones.value).find(z => z.id === d.room_id)?.path ?? 'Без зоны',
     })).filter(d => (!selectedZone.value || d.zone === selectedZone.value) &&
         (d.name + ' ' + d.location).toLocaleLowerCase('ru').includes(query.value));
 });
@@ -62,7 +63,7 @@ const unassigned = computed(() => devices.value.some(d => d.locationId === null)
             <label>Зона
                 <select v-model="selectedZone">
                     <option value="">Все зоны</option>
-                    <option value="none">Без зоны</option>
+                    <option :value="UNASSIGNED_ZONE">Без зоны</option>
                     <option v-for="zone in choices" :key="zone.id" :value="zone.id">{{ zone.path }}</option>
                 </select>
             </label>
@@ -82,9 +83,11 @@ const unassigned = computed(() => devices.value.some(d => d.locationId === null)
         <section v-if="changed.length" class="panel planned">
             <h2>Изменения в плане</h2>
             <div v-for="d in changed" :key="d.id" class="inline-actions">
-                <div><strong>{{ d.name }}</strong><small>{{ d.location }}</small></div>
-                <button :disabled="manual.busy.value" @click="manual.begin('device', d.id)">Редактировать</button>
-                <button :disabled="manual.busy.value" @click="manual.begin('connection', d.id)">Настроить подключение</button>
+                <div><strong>{{ d.name }}</strong><small>{{ d.location }} · {{ d.change === 'removed' ? 'Удаление' : d.change === 'added' ? 'Добавление' : 'Изменение' }}</small></div>
+                <template v-if="d.change !== 'removed'">
+                    <button :disabled="manual.busy.value" @click="manual.begin('device', d.id)">Редактировать</button>
+                    <button :disabled="manual.busy.value" @click="manual.begin('connection', d.id)">Настроить подключение</button>
+                </template>
             </div>
         </section>
         <h2 v-if="changed.length && filtered.length">Действующие устройства</h2>

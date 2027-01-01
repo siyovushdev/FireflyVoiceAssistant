@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { UNASSIGNED_ZONE } from '../adapters/zoneFilter.js';
 import { computed, ref, watch } from 'vue';
 import { system } from '../stores/system.js';
 import { session } from '../stores/setup.js';
@@ -14,17 +15,17 @@ import RecentActions from '../components/RecentActions.vue';
 const { devices, zones, configuration, status, health, errors } = system;
 const room = ref('');
 watch(zones, () => {
-    if (room.value === 'none' ? !devices.value.some(d => d.locationId === null) : !zones.value.some(z => z.id === room.value)) room.value = '';
+    if (room.value === UNASSIGNED_ZONE ? !devices.value.some(d => d.locationId === null) : !zones.value.some(z => z.id === room.value)) room.value = '';
 });
 const filtered = computed(() => devices.value
-    .filter(d => !room.value || d.locationId === (room.value === 'none' ? null : room.value))
+    .filter(d => !room.value || d.locationId === (room.value === UNASSIGNED_ZONE ? null : room.value))
     .sort((a,b) => Number(isFavorite(b.id)) - Number(isFavorite(a.id))));
 const count = computed(() => {
     const n = devices.value.length;
     const unit = n % 100 >= 11 && n % 100 <= 14 ? 'устройств' : n % 10 === 1 ? 'устройство' : [2,3,4].includes(n % 10) ? 'устройства' : 'устройств';
     const on = devices.value.filter(d => confirmedPower(d) === true).length;
     const unknown = devices.value.filter(d => confirmedPower(d) === null).length;
-    return n + ' ' + unit + ' · ' + on + ' включено' + (unknown ? ' · ' + unknown + ' без данных о питании' : '');
+    return n + ' ' + unit + (unknown === n ? '' : ' · ' + on + ' включено') + (unknown ? ' · ' + unknown + ' без данных о питании' : '');
 });
 const offline = computed(() => devices.value.filter(d => d.enabled && d.availability === 'offline'));
 const ready = computed(() => !errors.value['/api/status'] && status.value?.runtime_ready && status.value?.stt_ready &&
@@ -58,7 +59,7 @@ const speech = computed(() => {
         <RouterLink v-if="offline.length" class="card attention" :to="offline.length === 1 ? '/devices/' + offline[0].id : '/states'">
             <div class="row">
                 <div class="avatar"><UiIcon name="off" /></div>
-                <div><h3>{{ offline.length === 1 ? offline[0].name + ' не отвечает' : 'Нет связи · ' + offline.length }}</h3>
+                <div><h3>{{ offline.length === 1 ? offline[0].name + (offline[0].availabilityReason === 'observation_disconnected' ? ' · Нет связи' : ' · Данные устарели') : 'Нет свежих данных · ' + offline.length }}</h3>
                     <small>{{ offline.length === 1 ? offline[0].location + ' · ' + formatAge(offline[0].observationAge) : offline.slice(0, 3).map(d => d.name).join(', ') }}</small>
                 </div>
             </div><UiIcon name="right" />

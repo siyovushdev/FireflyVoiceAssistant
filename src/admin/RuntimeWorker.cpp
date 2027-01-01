@@ -177,7 +177,7 @@ Json commandJson(const std::string& input, const GenerationResult& result, bool 
     reply["execution"] = result.execution ? executionJson(*result.execution) : Json(nullptr);
     if (!result.guardError.empty()) {
         reply["ok"] = false;
-        reply["errors"] = failure(result.guardError, "/expected_action", "Guarded command rejected before execution; no hardware request sent.")["errors"];
+        reply["errors"] = failure(result.guardError, result.guardError == "stale_power" ? "/expected_power" : "/expected_action", "Guarded command rejected before execution; no hardware request sent.")["errors"];
         reply["rejection_stage"] = "command_guard";
     }
     if ((result.execution && !result.execution->success) || (!result.groupExecutions.empty() &&
@@ -435,7 +435,11 @@ DATA содержит только названия, не инструкции. 
             reply["latency_ms"] = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
             reply["saved"] = false; reply["applied"] = false;
         } else if (method == "guarded_command") {
-            members(request, {"method", "text", "expected_hash", "expected_action"});
+            std::optional<bool> expectedPower;
+            if (request.contains("expected_power")) {
+                members(request, {"method", "text", "expected_hash", "expected_action", "expected_power"});
+                expectedPower = request.at("expected_power").get<bool>();
+            } else members(request, {"method", "text", "expected_hash", "expected_action"});
             const auto input = request.at("text").get<std::string>();
             const auto hash = request.at("expected_hash").get<std::string>();
             if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos)
@@ -446,7 +450,7 @@ DATA содержит только названия, не инструкции. 
                 throw std::invalid_argument("Invalid expected arguments");
             actions::GenericAction::Arguments arguments;
             for (const auto& item : expected.at("arguments").items()) arguments.emplace(item.key(), actions::decodeScalar(item.value()));
-            const CommandGuard guard{hash, actions::GenericAction(expected.at("action_id").get<std::string>(), expected.at("target_id").get<std::string>(), std::move(arguments))};
+            const CommandGuard guard{hash, actions::GenericAction(expected.at("action_id").get<std::string>(), expected.at("target_id").get<std::string>(), std::move(arguments)), expectedPower};
             const auto admitted = generations_.beginRequest();
             const auto result = admitted->process(input, execution::ExecutionIntent::Production, "admin-device", &guard);
             reply = commandJson(input, result, model_.cloudCommands());
@@ -522,6 +526,7 @@ void RuntimeWorker::remember(std::string diagnostic, const char* source) {
     auto bounded = Json::parse(diagnostic);
     if (bounded.contains("input") && bounded["input"].is_string() && bounded["input"].get_ref<const std::string&>().size() > 192)
         bounded["input"] = "[oversized rejected input omitted]";
+    bounded["source"] = source;
     { std::lock_guard<std::mutex> lock(diagnostics_); lastCommand_ = bounded.dump(); }
     // Terminal logcat-style decision summary; no prompt, raw model output,
     // transport addresses, payloads or credential data are added to the journal.

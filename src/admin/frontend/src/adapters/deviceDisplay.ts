@@ -15,12 +15,18 @@ export function deviceIcon(name: string) {
 
 export function deviceStatus(device: DeviceView) {
     if (!device.enabled) return 'Устройство отключено в настройках';
-    if (device.availability === 'offline') return device.observationAge === null
-        ? 'Нет связи' : 'Нет связи · Данные ' + formatAge(device.observationAge);
+    if (device.availability === 'offline') {
+        if (device.availabilityReason === 'observation_disconnected') return 'Нет связи';
+        return device.observationAge === null ? 'Нет свежих данных' : 'Данные устарели · ' + formatAge(device.observationAge);
+    }
     const power = confirmedPower(device);
     if (power !== null) return (power ? 'Включено' : 'Выключено') + ' · Подтверждено';
     const property = device.properties.find(p => p.id === 'power') ?? device.properties[0];
-    if (property?.tone === 'predicted') return device.observation ? 'Ждём ответ устройства' : 'Команда принята · Нет подтверждения';
+    if (property?.tone === 'predicted') {
+        if (device.observationMode === 'automatic') return 'Ждём ответ устройства по MQTT';
+        if (device.observationMode === 'manual') return 'Команда принята · Проверьте состояние в карточке';
+        return 'Команда принята · Нет подтверждения';
+    }
     if (property?.stale) return 'Данные устарели';
     if (property?.tone === 'confirmed') return `${property.name} · ${property.value}`;
     if (!device.connectionNames.length) return 'Подключение не настроено';
@@ -31,11 +37,20 @@ export function deviceStatus(device: DeviceView) {
 // its original name and evidence until Apply succeeds.
 export function changedDevices(base: ConfigurationDto, draft: ConfigurationDto) {
     function signature(config: ConfigurationDto, d: DeviceDto) {
+        const bindings = config.bindings.filter(b => b.target_id === d.id);
+        const observations = config.observations?.filter(o => o.target_id === d.id) ?? [];
+        const ids = new Set([...bindings, ...observations].map(b => b.connection_id));
         return JSON.stringify([d, config.actions.filter(a => d.action_ids.includes(a.id)),
-            config.bindings.filter(b => b.target_id === d.id), config.observations?.filter(o => o.target_id === d.id) ?? []]);
+            bindings, observations, config.connections?.filter(c => ids.has(c.id)) ?? []]);
     }
-    return draft.devices.filter(d => {
-        const original = base.devices.find(item => item.id === d.id);
-        return !original || signature(base, original) !== signature(draft, d);
-    });
+    const before = new Map(base.devices.map(d => [d.id, d]));
+    const changes: (DeviceDto & { change: 'added' | 'changed' | 'removed' })[] = [];
+    for (const device of draft.devices) {
+        const previous = before.get(device.id);
+        if (!previous || signature(base, previous) !== signature(draft, device))
+            changes.push({ ...device, change: previous ? 'changed' : 'added' });
+        before.delete(device.id);
+    }
+    for (const device of before.values()) changes.push({ ...device, change: 'removed' });
+    return changes;
 }

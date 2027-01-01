@@ -1,5 +1,10 @@
 import type { Identity, ActionDto, CatalogDto, ConfigurationDto, DeviceDto, DeviceStateDto, PropertyDto, Scalar, StatesDto } from '../types/wire.js';
 import { connectionEndpoint } from './editing.js';
+import { observationMode } from './commands.js';
+
+// Same lifetime as kDefaultStateTtlMs. Age is measured on the server's steady
+// clock. Add elapsed time in the browser, never subtract clocks across hosts.
+export const stateTtlMs = 60_000;
 
 export interface ZoneView { readonly id: string; readonly name: string; readonly parentId: string | null; readonly description: string; readonly path: string; readonly deviceCount: number }
 export interface PropertyView { readonly id: string; readonly name: string; readonly value: string; readonly confirmedValue: Scalar | null; readonly unobserved: boolean; readonly label: string; readonly tone: string; readonly stale: boolean; readonly timestamp: number | null; readonly observationAge: number | null; readonly lastObserved: string | null }
@@ -8,6 +13,7 @@ export interface DeviceView {
     readonly enabled: boolean; readonly description: string; readonly actions: readonly ActionDto[];
     readonly properties: readonly PropertyView[]; readonly connection: string; readonly reachability: string;
     readonly connectionNames: readonly string[]; readonly endpoints: readonly string[]; readonly observation: boolean; readonly lastSuccess: number | null;
+    readonly observationMode: ReturnType<typeof observationMode>;
     readonly availability: 'online' | 'offline' | 'unknown'; readonly availabilityReason: string;
     readonly lastObservation: number | null; readonly observationAge: number | null;
 }
@@ -25,7 +31,9 @@ export function zones(config: ConfigurationDto): ZoneView[] {
     return config.rooms.map(zone => ({ id: zone.id, name: zone.name, parentId: zone.metadata?.parent_id ?? null,
         description: zone.metadata?.description ?? '', path: path(zone.id), deviceCount: config.devices.filter(d => d.room_id === zone.id).length }));
 }
-function propertyView(id: string, name: string, unit: string, property?: PropertyDto): PropertyView {
+function propertyView(id: string, name: string, unit: string, property: PropertyDto | undefined, elapsed: number): PropertyView {
+    const observationAge = property?.observation_age_ms == null ? null : property.observation_age_ms + elapsed;
+    const stale = !!property?.stale || (property?.knowledge === 'confirmed' && (observationAge ?? elapsed) > stateTtlMs);
     const known = property && ['predicted', 'confirmed'].includes(property.knowledge) && property.value !== null;
     const display = (v: unknown) => typeof v === 'boolean' ? (id === 'power'
         ? (v ? 'Да / включено' : 'Нет / выключено') : (v ? 'Да' : 'Нет'))
@@ -33,27 +41,29 @@ function propertyView(id: string, name: string, unit: string, property?: Propert
     const historical = property?.last_observed_value != null;
     const value = known ? display(property.value) : historical ? display(property.last_observed_value) : '—';
     return { id, name, value,
-        confirmedValue: property?.knowledge === 'confirmed' && !property.stale ? property.value : null,
+        confirmedValue: property?.knowledge === 'confirmed' && !stale ? property.value : null,
         // A missing snapshot, old reading or generation mismatch is not an explicit unknown.
         unobserved: property?.knowledge === 'unknown' && property.stale === false && !historical,
-        label: !known ? historical ? 'Последнее известное · сейчас не подтверждено' : 'Состояние неизвестно' : property.knowledge === 'predicted' ? 'Ожидается · не подтверждено' : property.stale ? 'Последнее известное · данные устарели' : 'Подтверждено устройством',
-        tone: !known ? historical ? 'stale' : 'unknown' : property.stale ? 'stale' : property.knowledge,
-        stale: (!known && historical) || (property?.stale ?? false),
-        observationAge: property?.observation_age_ms ?? null,
+        label: !known ? historical ? 'Последнее известное · сейчас не подтверждено' : 'Состояние неизвестно' : stale ? 'Последнее известное · данные устарели' : property.knowledge === 'predicted' ? 'Команда принята · не подтверждено' : 'Подтверждено устройством',
+        tone: !known ? historical ? 'stale' : 'unknown' : stale ? 'stale' : property.knowledge,
+        stale: (!known && historical) || stale,
+        observationAge,
         lastObserved: historical ? display(property.last_observed_value) : null,
         timestamp: !known ? historical ? property?.observed_at_ms ?? null : null : (property.knowledge === 'confirmed' ? property.observed_at_ms : property.updated_at_ms) || null };
 }
-export function properties(device: DeviceDto, state?: DeviceStateDto): PropertyView[] {
+export function properties(device: DeviceDto, state?: DeviceStateDto, elapsed = 0): PropertyView[] {
     const fields = device.kind === 'light' ? [{ id: 'brightness', name: 'Яркость', unit: '%' }]
         : device.kind === 'entrance_door' ? [{ id: 'position', name: 'Положение', unit: '' }] : device.state ?? [];
     // Config initial and legacy/playground state are intentionally never read here.
-    return fields.map(field => propertyView(field.id, field.name, field.unit ?? '', state?.properties[field.id]));
+    return fields.map(field => propertyView(field.id, field.name, field.unit ?? '', state?.properties[field.id], elapsed));
 }
-export function devices(config: ConfigurationDto, active: CatalogDto | null, state: StatesDto | null): DeviceView[] {
+export function devices(config: ConfigurationDto, active: CatalogDto | null, state: StatesDto | null, elapsed = 0): DeviceView[] {
     const locations = zones(config);
     const coherent = sameGeneration(active, state?.active) && config === active?.configuration;
     return config.devices.map(device => {
         const evidence = coherent ? state?.devices.find(item => item.targetId === device.id) : undefined;
+        const observationAge = evidence?.observation_age_ms == null ? null : evidence.observation_age_ms + elapsed;
+        const expired = evidence?.availability === 'online' && (observationAge ?? elapsed) > stateTtlMs;
         const actions = config.actions.filter(action => device.action_ids.includes(action.id));
         const usable = actions.filter(action => action.enabled);
         const bindings = config.bindings.filter(binding => binding.target_id === device.id && usable.some(action => action.id === binding.action_id));
@@ -67,13 +77,15 @@ export function devices(config: ConfigurationDto, active: CatalogDto | null, sta
         return { id: device.id, name: device.name, locationId: device.room_id,
             location: device.room_id === null ? 'Без зоны' : locations.find(zone => zone.id === device.room_id)?.path ?? 'Зона недоступна',
             enabled: device.enabled, description: device.metadata?.description ?? '', actions,
-            properties: properties(device, evidence),
+            properties: properties(device, evidence, elapsed),
             connection: configured === 0 ? 'Подключение не настроено' : `Настроено действий: ${configured} из ${usable.length}`,
             connectionNames, endpoints: [...(config.connections ?? []).filter(c => connectionIds.has(c.id)).map(connectionEndpoint), ...bindings.filter(b => b.http?.url).map(b => b.http!.url!)], observation: !!observation,
             reachability: evidence?.connectivity === 'reachable' ? 'Последний обмен успешен' : evidence?.connectivity === 'unreachable' ? 'Последняя попытка связи неуспешна' : 'Связь не проверена',
             lastSuccess: evidence?.last_success_at_ms ?? null,
-            availability: evidence?.availability ?? 'unknown', availabilityReason: evidence?.availability_reason ?? 'no_observation',
-            lastObservation: evidence?.last_observation_at_ms ?? null, observationAge: evidence?.observation_age_ms ?? null };
+            observationMode: observationMode(config, device.id),
+            availability: expired ? 'offline' : evidence?.availability ?? 'unknown',
+            availabilityReason: expired ? 'telemetry_timeout' : evidence?.availability_reason ?? 'no_observation',
+            lastObservation: evidence?.last_observation_at_ms ?? null, observationAge };
     });
 }
 export function formatTime(stamp: number | null): string {

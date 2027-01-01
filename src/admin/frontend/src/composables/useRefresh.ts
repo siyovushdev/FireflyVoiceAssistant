@@ -1,7 +1,9 @@
 import { computed, onMounted, onUnmounted, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { messagePending, refreshSession, restoreSession, setupBusy, session, transitioning } from '../stores/setup.js';
-import { system } from '../stores/system.js';
+import { refreshIntervalMs, system } from '../stores/system.js';
+import { stateTtlMs } from '../adapters/catalog.js';
+import { refreshLabels } from '../stores/modelLabels.js';
 
 export function useRefresh() {
     const route = useRoute();
@@ -13,13 +15,37 @@ export function useRefresh() {
     const refreshSetup = () => {
         if (!document.hidden) void refreshSession().catch(() => undefined);
     };
-    const visibleRefresh = () => { refreshData(); refreshSetup(); };
+    const visibleRefresh = (resumed = false) => {
+        if (document.hidden) return;
+        refreshData();
+        refreshSetup();
+        if (['/overview', '/setup', '/system'].includes(route.path)) void refreshLabels(resumed);
+    };
+    const visibilityChanged = () => {
+        system.invalidateSnapshot();
+        visibleRefresh(true);
+    };
+    // Expire the next confirmed reading even if the network is slow or
+    // blocked. This timer only updates local evidence and sends no requests.
+    watch(system.devices, (devices, _, onCleanup) => {
+        if (document.hidden) return;
+        let age = -1;
+        for (const device of devices) {
+            if (device.availability === 'online') age = Math.max(age, device.observationAge ?? 0);
+            for (const property of device.properties) {
+                if (property.tone === 'confirmed') age = Math.max(age, property.observationAge ?? 0);
+            }
+        }
+        if (age < 0) return;
+        const expiry = setTimeout(system.ageSnapshot, stateTtlMs - age + 1);
+        onCleanup(() => clearTimeout(expiry));
+    });
     let timer: ReturnType<typeof setInterval> | undefined;
     onMounted(() => {
         // During model entry the runtime rejects state reads. Resolve ownership first.
         void restoreSession().then(refreshData);
-        timer = setInterval(visibleRefresh, 10000);
-        document.addEventListener('visibilitychange', visibleRefresh);
+        timer = setInterval(() => visibleRefresh(), refreshIntervalMs);
+        document.addEventListener('visibilitychange', visibilityChanged);
     });
     watch(transitioning, (busy, wasBusy) => {
         if (wasBusy && !busy) refreshData();
@@ -42,6 +68,6 @@ export function useRefresh() {
     }, { immediate: true });
     onUnmounted(() => {
         clearInterval(timer);
-        document.removeEventListener('visibilitychange', visibleRefresh);
+        document.removeEventListener('visibilitychange', visibilityChanged);
     });
 }

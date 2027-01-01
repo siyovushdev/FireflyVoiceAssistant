@@ -9,7 +9,7 @@ import { missingFact, setupChanges } from '../adapters/setup.js';
 import AdminVoice from '../components/AdminVoice.vue';
 import TaskErrors from '../components/forms/TaskErrors.vue';
 const route = useRoute();
-const { session, owned, entering, transitioning, setupBusy, setupNotice, setupIssues, composer, proposal, conversation, lane, zoneContext, deviceContext, facts, sharedChoice, selectedConsumers, proposalChanges, probeResult, canCancel, limits, promptSize, progressLabel, messagePending, cancelRequested, sendFailed } = setup;
+const { session, owned, entering, transitioning, setupBusy, cancelBusy, setupNotice, setupIssues, composer, proposal, conversation, lane, zoneContext, deviceContext, facts, sharedChoice, selectedConsumers, proposalChanges, probeResult, canCancel, limits, promptSize, progressLabel, messagePending, cancelRequested, sendFailed } = setup;
 const proposalPanel = ref<HTMLElement>();
 const chat = ref<HTMLElement>();
 const planning = computed(() => messagePending.value || session.value?.status === 'planning');
@@ -43,7 +43,8 @@ const proposalTargets = computed(() => {
         <div class="setup-grid">
             <section class="panel composer">
                 <h2>{{ owned ? 'Диалог с Аминой' : 'Что настроить?' }}</h2>
-                <p v-if="modelLabels.setup" class="model">{{ modelLabels.setup }} · {{ modelLabels.localSetup ? 'На Firefly' : 'В облаке' }}</p>
+                <p v-if="modelLabels.setup" class="model" role="status">{{ modelLabels.setup }} · {{ modelLabels.localSetup ? 'На Firefly' : 'В облаке' }}</p>
+                <p v-else-if="owned && !setupBusy" class="notice warning" role="alert">Модель не подтверждена. Обновите данные перед отправкой.</p>
                 <p v-if="session?.active && !owned" class="notice warning">Настройка открыта в другой вкладке. Доступен только просмотр.</p>
                 <p v-if="session?.status === 'entry_failed'" class="notice warning" role="alert">Не удалось подготовить модель ИИ. Проверьте состояние ассистента в разделе «Система».</p>
                 <template v-if="owned || !session?.active">
@@ -78,8 +79,8 @@ const proposalTargets = computed(() => {
                         <template v-if="!owned">
                             <p class="notice warning"><strong>Голосовые команды встанут на паузу.</strong> После завершения настройки Амина снова будет готова.</p>
                             <div class="inline-actions">
-                                <button type="button" class="primary" :disabled="setupBusy" @click="setup.startSetup()">Начать настройку</button>
-                                <button v-if="session?.configuration && session.status !== 'applied'" type="button" :disabled="setupBusy" @click="setup.startSetup(true)">Восстановить серверный черновик</button>
+                                <button type="button" class="primary" :disabled="setupBusy || cancelBusy" @click="setup.startSetup()">Начать настройку</button>
+                                <button v-if="session?.configuration && session.status !== 'applied'" type="button" :disabled="setupBusy || cancelBusy" @click="setup.startSetup(true)">Восстановить серверный черновик</button>
                                 <RouterLink to="/devices">Настроить вручную</RouterLink>
                             </div>
                             <p class="hint">Текст отправится только после нажатия «Отправить».</p>
@@ -88,8 +89,8 @@ const proposalTargets = computed(() => {
                             <fieldset :aria-busy="setupBusy || transitioning" :disabled="transitioning || setupBusy" class="setup-fields">
                                 <AdminVoice v-if="!proposal" v-model="composer" @busy="manual.voiceBusy.value = $event" />
                                 <div v-if="!proposal" class="inline-actions">
-                                    <button type="submit" class="primary" :disabled="setupBusy || transitioning || messagePending || manual.voiceBusy.value || !!manual.task.value || !!session?.message_incomplete || promptSize.exceeds">{{ planning ? 'ИИ обрабатывает…' : setupBusy ? 'Отправляем…' : 'Отправить' }}</button>
-                                    <button v-if="session?.message_incomplete" type="button" :disabled="setupBusy || manual.voiceBusy.value" @click="setup.sendMessage(true)">Повторить просьбу полностью</button>
+                                    <button type="submit" class="primary" :disabled="setupBusy || transitioning || messagePending || (lane === 'semantic' && !modelLabels.setup) || manual.voiceBusy.value || !!manual.task.value || !!session?.message_incomplete || promptSize.exceeds">{{ planning ? 'ИИ обрабатывает…' : setupBusy ? 'Отправляем…' : 'Отправить' }}</button>
+                                    <button v-if="session?.message_incomplete" type="button" :disabled="setupBusy || manual.voiceBusy.value || !modelLabels.setup" @click="setup.sendMessage(true)">Повторить просьбу полностью</button>
                                     <button v-if="session?.message_incomplete" type="button" :disabled="setupBusy || transitioning || manual.voiceBusy.value" @click="setup.discardMessage()">Исправить запрос</button>
                                 </div>
                                 <div class="context-options">

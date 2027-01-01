@@ -125,6 +125,22 @@ class ManualApiTests(ManualApiFixture):
         self.assertEqual(len(self.equipment.requests), 4)
         self.assertEqual(self.api('/api/devices/command', {'text': 'x'}, headers={})[0], 403)
 
+    def test_switch_needs_fresh_independent_matching_power(self):
+        def blocked(expected):
+            status, reply = self.command(expected_power=expected)
+            self.assertEqual(status, 422, reply)
+            self.assertEqual(reply['errors'][0]['code'], 'stale_power')
+            self.assertIsNone(reply['execution'])
+        blocked(False)  # Unknown
+        self.assertNotEqual(self.command(expected_power='false')[0], 200)
+        self.equipment.power = False
+        self.assertEqual(self.api('/api/devices/poll', {'target_id': 'device_fan', 'expected_hash': self.active['hash']})[0], 200)
+        blocked(True)  # The device changed since the UI read it.
+        self.assertEqual(self.command(expected_power=False)[0], 200)
+        blocked(True)  # A prediction is not an observation.
+        self.assertEqual([m for m, _ in self.equipment.requests], ['GET', 'POST'])
+        self.assertEqual([item['source'] for item in self.api('/api/executions')[1]['executions']], ['admin-device'])
+
     def test_setup_ownership_and_command_block(self):
         status, session = self.api('/api/setup/start', {})
         self.assertEqual(status, 200, session)

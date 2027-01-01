@@ -76,6 +76,8 @@ struct GenerationResult {
 struct CommandGuard {
     std::string expectedHash;
     actions::GenericAction expectedAction;
+    // Only a switch that derives its direction from a confirmed reading supplies this.
+    std::optional<bool> expectedPower{};
 };
 struct ExecutionEvent {
     std::uint64_t sequence, generation;

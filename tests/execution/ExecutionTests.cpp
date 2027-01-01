@@ -141,9 +141,13 @@ int main(int argc, char** argv) {
         worker.processVoice(recognizer,utterance);
         auto status=call(api,"GET","/api/status");
         check(status["active"]["generation_id"]==2 && status["device_count"]==6 && status["last_command"]["execution"]["success"]==false,"live status after voice binding_missing");
+        check(status["last_command"]["source"]=="voice","voice diagnostic source");
         // Playground execute still mutates virtual simulation when bindings are absent.
         test=call(api,"POST","/api/test-command",{{"text","В ванной поставь свет на 30 процентов"},{"execute",true}});
         check(test["execution"]["success"]==true && test["execution"]["current"]["brightness"]==30,"playground mock execute without bindings");
+        status=call(api,"GET","/api/status");
+        check(status["last_command"]["source"]=="playground" && status["last_voice"]["command"]["input"]==spoken.recognition.text,
+              "latest simulation and last voice remain independent");
         state=call(api,"GET","/api/devices/state");
         productionUnknown=false; for (const auto& device:state["devices"]) if(device["targetId"]=="device_bathroom_light")
             productionUnknown = device["properties"]["brightness"]["knowledge"]=="unknown";

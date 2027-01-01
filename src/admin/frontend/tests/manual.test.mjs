@@ -19,6 +19,12 @@ function harness() {
         }
         if (path === '/api/config' && method === 'PUT') {
             assert.equal(body.expected.hash, state.stored.hash);
+            if (state.concurrent) {
+                state.stored = { ...state.stored, hash: 'c'.repeat(64), revision: 2 };
+                state.active = clone(state.stored);
+                throw state.lostSave ? new AdminError([{ code: 'network_unknown', path: '', message: 'lost' }], true)
+                    : new AdminError([{ code: 'revision_conflict', path: '', message: 'conflict' }]);
+            }
             state.stored = { ok: true, configuration: clone(body.configuration), revision: 2, hash: 'b'.repeat(64) };
             if (state.lostSave) throw new AdminError([{ code: 'network_unknown', path: '', message: 'lost response' }], true);
             return state.stored;
@@ -84,6 +90,8 @@ test('stale stored or active after review causes zero mutations', async () => {
         await h.store.prepare(); assert.equal(h.store.canConfirm.value, true);
         h[key] = { ...h[key], hash: 'c'.repeat(64) };
         await h.store.confirm(); assert.equal(writes(h).length, 0); assert.ok(h.store.issues.value.length);
+        assert.match(h.store.outcome.value, /не сохранены/);
+        assert.equal(h.store.candidate.value.system.name, 'Новая версия');
     }
 });
 
@@ -398,5 +406,43 @@ test('editing a setup proposal cannot stage it if the session has ended in the m
     h.setupActive = false;
     assert.equal(await h.store.stage(), false);
     assert.equal(h.store.candidate.value.system.name, fixture.system.name);
+    assert.equal(writes(h).length, 0);
+});
+
+test('another tab wins before or during PUT, including a lost reply, without claiming its save or rebasing the plan', async () => {
+    for (const mode of ['before', 'during', 'unknown']) {
+        const h = harness();
+        await h.store.begin('system'); h.store.task.value.buffer.system.name = 'План Альфа';
+        await h.store.stage(); await h.store.prepare();
+        if (mode === 'before') {
+            const next = clone(h.stored);
+            next.configuration.system.name = 'План Бета';
+            next.hash = 'c'.repeat(64); next.revision++;
+            h.stored = next; h.active = clone(next);
+        } else {
+            h.concurrent = true; h.lostSave = mode === 'unknown';
+        }
+        await h.store.confirm();
+        assert.match(h.store.outcome.value, mode === 'unknown' ? /не подтверждены/ : /не сохранены/);
+        assert.equal(h.store.candidate.value.system.name, 'План Альфа');
+        assert.equal(h.store.base.value.revision, 1);
+        assert.equal(writes(h).length, mode === 'before' ? 0 : 1);
+        assert.ok(!writes(h).some(c => c.path === '/api/config/apply'));
+    }
+});
+
+test('server-side Setup draft blocks discarding the local plan even if the owner can edit', async () => {
+    const h = harness();
+    h.store.connectSetup({ owns: () => true, ready: () => true });
+    await h.store.begin('system'); h.store.task.value.buffer.system.name = 'Не сбрасывать';
+    await h.store.stage();
+    h.setupActive = true; // status changed since Advanced was rendered
+    await h.store.reset();
+    assert.match(h.store.issues.value[0].message, /завершите настройку с ИИ/);
+    assert.equal(h.store.candidate.value.system.name, 'Не сбрасывать');
+    assert.equal(h.store.dirty.value, true);
+    h.setupActive = false;
+    await h.store.reset();
+    assert.equal(h.store.dirty.value, false);
     assert.equal(writes(h).length, 0);
 });

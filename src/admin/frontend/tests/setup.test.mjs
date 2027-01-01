@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { collectFacts, emptyFacts, missingFact, physicalInput, buildConnectivity, supportsPowerContract, verifyConnectivity, verifySemantic, applyLanguage, discardLanguage } from '../.test-build/adapters/setup.js';
 import { clone, powerOnly } from '../.test-build/adapters/editing.js';
+const models = { ok:true, enabled:false, local_label:'Firefly', version:0, commands:'local', setup:'local', profiles:[] };
 const base = JSON.parse(readFileSync(new URL('../../../../config/empty-home.json', import.meta.url)));
 function fixture() {
     const c = clone(base); const d = { id: 'fan', name: 'Вентилятор', kind: 'generic', room_id: null, enabled: true, spoken_aliases: ['вентилятор'], state: [], action_ids: [] }; c.devices.push(d); powerOnly(c, d); return c;
@@ -76,7 +77,8 @@ test('coordinator opening is read-only; semantic proposal reject/accept never wr
     globalThis.fetch = async (path, options = {}) => {
         calls.push({path, body: options.body && JSON.parse(options.body)}); const b = options.body ? JSON.parse(options.body) : {};
         let reply;
-        if (path === '/api/setup/status') reply = state;
+        if (path === '/api/ai/models') reply = models;
+        else if (path === '/api/setup/status') reply = state;
         else if (path === '/api/config') reply = catalog;
         else if (path === '/api/setup/start') reply = state = { ok: true, active: true, status: 'editing', version: 0, configuration: base, session_id: 'owner' };
         else if (path === '/api/setup/heartbeat') reply = state;
@@ -122,10 +124,12 @@ test('physical coordinator validates before review and Accept, never calls AI; s
     const {manual}=await import('../.test-build/stores/manual.js');const s=await import('../.test-build/stores/setup.js');const {setupAuth}=await import('../.test-build/api/setup.js');
     const memory=new Map();globalThis.sessionStorage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
     setupAuth.token='';manual.base.value=null;manual.candidate.value=null;manual.task.value=null;s.proposal.value=null;s.session.value=null;
-    const initial=fixture();let state={ok:true,active:false,status:'idle'},failValidation=false;const calls=[];const originalFetch=globalThis.fetch;
+    const initial=fixture();initial.devices.push({...clone(initial.devices[0]),id:'pump',name:'Насос',spoken_aliases:['насос']});
+    let state={ok:true,active:false,status:'idle'},failValidation=false;const calls=[];const originalFetch=globalThis.fetch;
     globalThis.fetch=async(path,options={})=>{
         const body=options.body?JSON.parse(options.body):undefined;calls.push({path,body});let reply;
-        if(path==='/api/config')reply={ok:true,revision:1,hash:'base',configuration:initial};
+        if(path==='/api/ai/models')reply=models;
+        else if(path==='/api/config')reply={ok:true,revision:1,hash:'base',configuration:initial};
         else if(path==='/api/setup/status'||path==='/api/setup/heartbeat')reply=state;
         else if(path==='/api/setup/start')reply=state={ok:true,active:true,status:'editing',version:0,session_id:'owner',configuration:initial};
         else if(path==='/api/config/validate')reply=failValidation?{ok:false,errors:[{code:'invalid_endpoint',path:'/connections/0',message:'invalid endpoint'}]}:{ok:true,valid:true};
@@ -136,6 +140,23 @@ test('physical coordinator validates before review and Accept, never calls AI; s
     try {
         await s.startSetup();s.connectDevice('fan');s.sharedChoice.value='separate';
         s.composer.value='как обычно';await s.sendMessage();assert.equal(s.proposal.value,null);
+        s.composer.value='http://127.0.0.1:8765 Включить POST /fan {"on":true}. Выключить POST /fan {"on":false}.';
+        await s.sendMessage();
+        assert.ok(s.facts.value.on);
+        s.deviceContext.value='pump';
+        assert.deepEqual(s.facts.value,emptyFacts());
+        assert.equal(s.sharedChoice.value,'');
+        await s.restoreSession();
+        assert.equal(s.deviceContext.value,'pump');
+        assert.deepEqual(s.facts.value,emptyFacts());
+        s.sharedChoice.value='separate';
+        s.composer.value='Состояние GET /pump, поле on.';
+        await s.sendMessage();
+        assert.equal(s.proposal.value,null);
+        assert.equal(s.facts.value.on,null);
+        s.context('', 'fan');
+        assert.deepEqual(s.facts.value,emptyFacts());
+        s.sharedChoice.value='separate';
         s.composer.value='http://127.0.0.1:8765 Включить POST /relay/1 {"on":true}. Выключить POST /relay/1 {"on":false}. Состояние GET /relay/1, поле on.';
         await s.sendMessage();assert.ok(s.proposal.value);assert.deepEqual(state.configuration,initial);assert.deepEqual(manual.candidate.value,initial);
         assert.equal(calls.filter(c=>c.path==='/api/config/validate').length,1);assert.equal(s.ready.value,false);
@@ -161,7 +182,8 @@ test('startup persists ownership during entering, restores same tab, and blocks 
     const originalFetch=globalThis.fetch;
     globalThis.fetch=async(path,options={})=>{
         const body=options.body?JSON.parse(options.body):{};calls.push({path,body});let reply;
-        if(path==='/api/config')reply={ok:true,hash:'base',revision:1,configuration:base};
+        if(path==='/api/ai/models')reply=models;
+        else if(path==='/api/config')reply={ok:true,hash:'base',revision:1,configuration:base};
         else if(path==='/api/setup/status')reply=state;
         else if(path==='/api/setup/start') {
             assert.equal(body.async_enter,true);
@@ -215,7 +237,8 @@ test('manual plan carried into Start waits for entry and uses one CAS draft requ
     const originalFetch=globalThis.fetch;
     globalThis.fetch=async(path,options={})=>{
         const body=options.body?JSON.parse(options.body):{};calls.push(path);let reply;
-        if(path==='/api/config')reply={ok:true,hash:'base',revision:1,configuration:base};
+        if(path==='/api/ai/models')reply=models;
+        else if(path==='/api/config')reply={ok:true,hash:'base',revision:1,configuration:base};
         else if(path==='/api/setup/status'||path==='/api/setup/heartbeat')reply=state;
         else if(path==='/api/setup/start')reply={...(state={ok:true,active:true,status:'entering',version:0,configuration:base}),session_id:'owner'};
         else if(path==='/api/setup/draft') {assert.equal(body.version,0);assert.deepEqual(body.configuration,planned);reply=state={...state,version:1,configuration:planned};}

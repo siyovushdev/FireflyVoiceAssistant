@@ -95,6 +95,10 @@ function readSettings(data: Settings): Settings {
         commands: data.commands, setup: data.setup, ai_first: data.ai_first ?? false, profiles };
 }
 
+export async function fetchSettings() {
+    return readSettings(await adminRequest<Settings>('/api/ai/models'));
+}
+
 export function createAiModels() {
     const saved = shallowRef<Settings>();
     const choice = reactive({ commands: 'local', setup: 'local', ai_first: false });
@@ -122,8 +126,8 @@ export function createAiModels() {
         error.value = success.value = '';
         pending.value = change?.action ?? 'load';
         try {
-            const settings = readSettings(await adminRequest<Settings>('/api/ai/models',
-                change ? { ...change, version: previous!.version } : undefined));
+            const settings = change ? readSettings(await adminRequest<Settings>('/api/ai/models',
+                { ...change, version: previous!.version })) : await fetchSettings();
             if (change?.action === 'save' && !sameChoice(settings, change)) throw Error();
             saved.value = settings;
             stale.value = false;

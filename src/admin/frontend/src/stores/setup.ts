@@ -9,14 +9,30 @@ import { promptLimits as readPromptLimits, measurePrompt, planningLabel, contain
 import type { ConfigurationDto } from '../types/wire.js';
 import { manual, type TaskKind } from './manual.js';
 import { system } from './system.js';
+import { modelLabels, refreshLabels } from './modelLabels.js';
 
 const storageKey = 'firefly-v2-setup-owner';
+const inputKey = 'firefly-v2-setup-input';
 interface Pending { lane: 'semantic' | 'connectivity'; before: ConfigurationDto; after: ConfigurationDto; version: number; source?: 'explicit'; facts?: string; scope?: 'configuration' }
 export const session = shallowRef<Session | null>(null);
 export const messagePending = ref(false), cancelBusy = ref(false), cancelRequested = ref(false);
 export const setupBusy = ref(false), setupIssues = ref<Issue[]>([]), composer = ref(''), setupNotice = ref('');
 export const sendFailed = ref(false);
-export const zoneContext = ref(''), deviceContext = ref(''), lane = ref<'semantic' | 'connectivity'>('semantic');
+export const zoneContext = ref(''), lane = ref<'semantic' | 'connectivity'>('semantic');
+const selectedDevice = ref('');
+export const deviceContext = computed({
+    get: () => selectedDevice.value,
+    set: (device: string) => {
+        if (selectedDevice.value === device || proposal.value) return;
+        if (lane.value === 'connectivity' && selectedDevice.value) {
+            composer.value = '';
+            setupNotice.value = 'Устройство изменено. Укажите его параметры HTTP заново.';
+        }
+        selectedDevice.value = device;
+        facts.value = emptyFacts(); sharedChoice.value = ''; probeResult.value = '';
+        if (owned.value) persist();
+    },
+});
 export const conversation = ref<{ role: string; text: string }[]>([]);
 export const proposal = shallowRef<Pending | null>(null);
 export const facts = ref(emptyFacts()), sharedChoice = ref(''), probeResult = ref('');
@@ -67,9 +83,37 @@ function persist() {
     if (!setupAuth.token) return;
     sessionStorage.setItem(storageKey, JSON.stringify({ token: setupAuth.token, initialPlanPending: initialPlanPending.value, accepted: accepted.value, proposal: proposal.value, retryText: retryText.value, sourceText: sourceText.value, version: session.value?.version, facts: facts.value, device: deviceContext.value, zone: zoneContext.value, lane: lane.value, shared: sharedChoice.value }));
 }
+// Save only the final editor value on navigation. Keystrokes and credentials
+// must never be written into the owner checkpoint or the conversation history.
+export function saveInputForReload(): boolean {
+    const text = composer.value;
+    try {
+        sessionStorage.removeItem(inputKey);
+        if (!text || proposal.value || text === sourceText.value) return true;
+        if (containsPrivateCredentials(text)) return false;
+        if (owned.value) persist();
+        sessionStorage.setItem(inputKey, text);
+        return true;
+    } catch { return !text; }
+}
+function restoreInput() {
+    try {
+        const text = sessionStorage.getItem(inputKey);
+        sessionStorage.removeItem(inputKey);
+        if (!composer.value && text && !containsPrivateCredentials(text)) composer.value = text;
+    } catch { /* Storage is optional before entering Setup. */ }
+}
+function clearSubmittedText() {
+    if (composer.value === sourceText.value) composer.value = '';
+    sourceText.value = ''; retryText.value = '';
+}
 function receive(value: Session) {
     if (value.active === session.value?.active && typeof value.version === 'number' && typeof session.value.version === 'number' && value.version < session.value.version) return;
     if (session.value?.version !== value.version || session.value?.active !== value.active) manual.review.value = null;
+    if (!value.active && session.value?.active) {
+        proposal.value = null;
+        if (!setupAuth.token) setupNotice.value = '';
+    }
     session.value = value; manual.setup.value = value;
     if (!value.active && setupAuth.token) {
         setupAuth.token = ''; sessionStorage.removeItem(storageKey);
@@ -78,7 +122,7 @@ function receive(value: Session) {
         const safeSource = containsPrivateCredentials(sourceText.value) ? '' : sourceText.value;
         const safeRetry = containsPrivateCredentials(retryText.value) ? '' : retryText.value;
         if (safeSource || safeRetry) sessionStorage.setItem(storageKey, JSON.stringify({ sourceText: safeSource, retryText: safeRetry }));
-        initialPlanPending.value = false; proposal.value = null; cancelRequested.value = false;
+        initialPlanPending.value = false; cancelRequested.value = false;
     }
 }
 function installPlan(configuration: ConfigurationDto) { accepted.value = freezeDeep(clone(configuration)); manual.candidate.value = accepted.value; manual.review.value = null; manual.version.value++; persist(); }
@@ -134,6 +178,7 @@ export async function refreshSession(fast = false) {
 export async function restoreSession(foregroundRequest = false) {
     await setupRun(async () => {
         setupNotice.value = '';
+        restoreInput();
         let saved: { token?: string; initialPlanPending?: boolean; accepted?: ConfigurationDto; proposal?: Pending; retryText?: string; sourceText?: string; version?: number; facts?: ReturnType<typeof emptyFacts>; device?: string; zone?: string; lane?: 'semantic' | 'connectivity'; shared?: string } = {};
         try { saved = JSON.parse(sessionStorage.getItem(storageKey) ?? '{}'); } catch { /* No authority inferred from invalid storage. */ }
         const value = await setupRequest('status'); receive(value);
@@ -146,6 +191,9 @@ export async function restoreSession(foregroundRequest = false) {
             if (!composer.value) composer.value = sourceText.value || retryText.value;
             return;
         }
+        // Selection changes are rejected by the server while a Setup session
+        // is active. Only trust labels read after observing that session.
+        await refreshLabels(true);
         if (!saved.token) {
             setupAuth.token = '';
             setupNotice.value = 'Настройка открыта другим браузером. Доступен только просмотр.';
@@ -171,7 +219,8 @@ export async function restoreSession(foregroundRequest = false) {
         retryText.value = saved.retryText && !containsPrivateCredentials(saved.retryText) ? saved.retryText : ''; sourceText.value = saved.sourceText && !containsPrivateCredentials(saved.sourceText) ? saved.sourceText : '';
         if (!composer.value && sourceText.value) composer.value = sourceText.value;
         if (!conversation.value.length && sourceText.value) addConversation('Вы', sourceText.value);
-        facts.value = saved.facts ?? emptyFacts(); deviceContext.value = saved.device ?? ''; zoneContext.value = saved.zone ?? ''; lane.value = saved.lane ?? 'semantic'; sharedChoice.value = saved.shared ?? '';
+        selectedDevice.value = saved.device ?? ''; zoneContext.value = saved.zone ?? ''; lane.value = saved.lane ?? 'semantic';
+        facts.value = saved.facts ?? emptyFacts(); sharedChoice.value = saved.shared ?? ''; probeResult.value = '';
         if (initialPlanPending.value || value.message_incomplete || value.status === 'planning') proposal.value = null;
         else if (value.configuration) {
             // Reload always re-reviews a persisted unconfirmed server result.
@@ -208,12 +257,14 @@ export async function startSetup(resume = false) {
         cancelRequested.value = false;
         if (!resume || !value.message_incomplete) { sourceText.value = ''; retryText.value = ''; }
         conversation.value = [];
-        lane.value = 'semantic'; facts.value = emptyFacts();
+        lane.value = 'semantic'; facts.value = emptyFacts(); sharedChoice.value = ''; probeResult.value = '';
         accepted.value = manual.dirty.value && manual.candidate.value ? manual.candidate.value : base.configuration;
         manual.base.value = base;
         proposal.value = null; initialPlanPending.value = !resume && JSON.stringify(accepted.value) !== JSON.stringify(value.configuration);
         if (resume && value.configuration && JSON.stringify(value.configuration) !== JSON.stringify(accepted.value)) proposal.value = { lane: 'semantic', before: accepted.value, after: value.configuration, version: value.version!, scope: value.proposal_scope };
-        accepted.value = proposal.value || initialPlanPending.value ? accepted.value : session.value!.configuration!; manual.candidate.value = accepted.value; persist(); setupNotice.value = ''; await finishInitialPlan();
+        accepted.value = proposal.value || initialPlanPending.value ? accepted.value : session.value!.configuration!; manual.candidate.value = accepted.value; persist(); setupNotice.value = '';
+        await refreshLabels(true);
+        await finishInitialPlan();
     }, 'setup');
 }
 export async function manualAfterQuestion() {
@@ -256,11 +307,14 @@ export async function discardMessage() {
         setupNotice.value = 'Незавершённый запрос отменён, принятый план сохранён. Исправьте текст и отправьте заново.';
     }, 'reject');
 }
-export function context(zone = '', device = '') { zoneContext.value = zone; deviceContext.value = device; }
+export function context(zone = '', device = '') { if (!proposal.value) { zoneContext.value = zone; deviceContext.value = device; } }
 export function connectDevice(id: string) {
+    if (proposal.value) return;
     deviceContext.value = id; facts.value = emptyFacts(); sharedChoice.value = ''; probeResult.value = '';
-    if (!manual.draft.value || !supportsPowerContract(manual.draft.value, id)) { lane.value = 'connectivity'; setupNotice.value = 'Для этого способа нужны действия включения и выключения и свойство «Питание». Остальные подключения можно настроить вручную.'; return; }
-    lane.value = 'connectivity'; setupNotice.value = 'Укажите известные параметры HTTP. Остальные поля пока останутся пустыми.';
+    lane.value = 'connectivity';
+    if (owned.value) persist();
+    if (!manual.draft.value || !supportsPowerContract(manual.draft.value, id)) { setupNotice.value = 'Для этого способа нужны действия включения и выключения и свойство «Питание». Остальные подключения можно настроить вручную.'; return; }
+    setupNotice.value = 'Укажите известные параметры HTTP. Остальные поля пока останутся пустыми.';
 }
 export async function sendMessage(retry = false) {
     if (setupBusy.value || cancelBusy.value) return;
@@ -279,6 +333,7 @@ export async function sendMessage(retry = false) {
         const size = measurePrompt(input, limits.value);
         if (size.exceeds) throw Error(`Запрос слишком длинный: ${size.codepoints} символов, ${size.bytes} байт. Допустимо ${limits.value.message_codepoints} символов и ${limits.value.message_bytes} байт. Текст сохранён — сократите его или отправьте несколькими просьбами.`);
         await guardVersion(); manual.review.value = null;
+        if (lane.value === 'semantic' && !modelLabels.value.setup) throw Error('Не удалось подтвердить модель ИИ. Обновите данные перед отправкой.');
         addConversation('Вы', retry ? sourceText.value || text : text);
         if (lane.value === 'connectivity') {
             lane.value = 'connectivity';
@@ -344,6 +399,7 @@ async function acceptInternal() {
         receive(await setupRequest('draft', { version: pending.version, configuration: pending.after }));
         installPlan(session.value!.configuration!);
     } else { await adminRequest('/api/config/validate', { configuration: pending.after }); installPlan(pending.after); }
+    if (pending.lane === 'semantic') clearSubmittedText();
     proposal.value = null; probeResult.value = ''; persist();
     setupNotice.value = 'Принято в план. Система ещё не изменена. Подключение и оборудование командами не проверялись.';
     addConversation('Firefly', setupNotice.value);
@@ -354,6 +410,7 @@ export async function rejectProposal() {
         const pending = proposal.value; if (!pending) return;
         await guardVersion(pending.version);
         if (pending.lane === 'semantic') receive(await setupRequest('draft', { version: pending.version, configuration: pending.before }));
+        if (pending.lane === 'semantic') clearSubmittedText();
         proposal.value = null; probeResult.value = ''; persist(); setupNotice.value = 'Предложение отклонено. Предыдущий принятый план сохранён.';
     }, 'reject');
 }
@@ -392,6 +449,7 @@ manual.connectSetup({
         if (pending?.lane === 'connectivity') verifyPendingConnectivity(pending);
         receive(await setupRequest('draft', { version, configuration }));
         if (pending) {
+            if (pending.lane === 'semantic') clearSubmittedText();
             proposal.value = null;
             probeResult.value = '';
             setupNotice.value = '';

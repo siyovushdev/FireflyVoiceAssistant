@@ -36,7 +36,9 @@ const refreshNow = () => foreground.run('refresh', async () => {
     if (['/overview', '/setup', '/system'].includes(route.path)) await refreshLabels();
 });
 useRefresh();
-const leave = (event: BeforeUnloadEvent) => { if (manual.dirty.value) { event.preventDefault(); event.returnValue = ''; } };
+const leave = (event: BeforeUnloadEvent) => {
+    if (!setup.saveInputForReload() || manual.dirty.value) { event.preventDefault(); event.returnValue = ''; }
+};
 onMounted(() => window.addEventListener('beforeunload', leave));
 onUnmounted(() => window.removeEventListener('beforeunload', leave));
 const focusMain = () => document.getElementById('main-content')?.focus();

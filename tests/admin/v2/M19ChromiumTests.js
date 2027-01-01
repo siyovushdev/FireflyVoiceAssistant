@@ -239,7 +239,12 @@ async function scenario(noZone) {
         fault = mode; const before = await stateOf(), count = hardware.length;
         await click('Прочитать состояние', '.operational'); await until(async () => (await text()).includes('Чтение не подтвердило состояние'), 'visible Observe failure ' + mode);
         await until(() => js('![...document.querySelectorAll(".operational button")].find(n => n.textContent.trim() === "Прочитать состояние").disabled'), 'read completed');
-        assert.equal(hardware.length, count + 1); assert.equal(hardware.at(-1).method, 'GET'); assert.deepEqual(await stateOf(), before);
+        assert.equal(hardware.length, count + 1); assert.equal(hardware.at(-1).method, 'GET');
+        const {observation_age_ms: oldAge, ...original} = before;
+        const {observation_age_ms: newAge, ...after} = await stateOf();
+        assert.deepEqual(after, original, mode + ' must preserve all observation evidence');
+        assert.ok(Number.isSafeInteger(oldAge) && oldAge >= 0 && Number.isSafeInteger(newAge) && newAge >= oldAge,
+            mode + ' must not reset observation age');
         failures.push({ mode, message:await js('document.querySelector(".operational").innerText') });
     }
     await screenshot(name + '-12-observe-failed'); fault = '';

@@ -10,7 +10,7 @@ import ScalarInput from './forms/ScalarInput.vue';
 import UiIcon from './UiIcon.vue';
 
 const props = defineProps<{ id: string }>();
-const { config, mode, busy, blocked, error, message, details, send, poll } = useDeviceCommand(props.id);
+const { config, mode, busy, blocked, canCommand, error, message, details, send, poll } = useDeviceCommand(props.id);
 const device = computed(() => config.value?.devices.find(d => d.id === props.id));
 const argumentsByAction = ref<Record<string, Record<string, Scalar>>>({});
 function args(action: ActionDto) {
@@ -41,7 +41,7 @@ const actions = computed(() => {
                         <ScalarInput v-for="parameter in action.parameters" :key="parameter.id" :field="parameter" v-model="args(action)[parameter.id]" :label="parameter.name" />
                     </div>
                     <template v-if="command">
-                        <button class="btn" type="button" :disabled="blocked || offline" @click="send(command)">{{ action.name }}</button>
+                        <button class="btn" type="button" :disabled="busy || !canCommand" @click="send(command)">{{ action.name }}</button>
                         <p v-if="manual.advanced.value" class="muted">«{{ command.text }}»</p>
                     </template>
                     <template v-else>
@@ -52,7 +52,8 @@ const actions = computed(() => {
             </article>
         </div>
         <button v-if="mode === 'manual'" class="link read" type="button" :disabled="blocked" @click="poll"><UiIcon name="refresh" />Прочитать состояние</button>
-        <p v-if="mode === 'automatic'" class="muted">Обновляется автоматически по MQTT.</p>
+        <p v-if="mode === 'manual'" class="muted">Чтобы проверить результат команды, нажмите «Прочитать состояние».</p>
+        <p v-else-if="mode === 'automatic'" class="muted">Обновляется автоматически по MQTT.</p>
         <p v-else-if="mode === 'disabled'" class="muted">Подключение для чтения отключено.</p>
         <p v-else-if="mode === 'none'" class="muted">Нет обратной связи. Само устройство не подтверждает результат.</p>
         <p v-if="error" class="notice warning" role="alert">{{ error }}</p>

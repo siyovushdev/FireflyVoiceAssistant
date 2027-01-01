@@ -6,6 +6,26 @@ function object(value: unknown): WireObject {
 function text(value: unknown): string { return typeof value === 'string' ? value : ''; }
 function modelName(cloud: unknown): string { return cloud === true ? 'Облако' : cloud === false ? 'Qwen' : 'ИИ'; }
 
+// Keep the voice dialogue (including questions and wake-only events) separate
+// from the most recent parsed command, which can also come from the panel.
+export function diagnosticRecords(status: unknown) {
+    const { last_command, last_voice } = object(status);
+    return { command: last_command, voice: last_voice ? { last_voice } : null };
+}
+
+export function isSimulation(value: unknown) { return object(value).source === 'playground'; }
+
+export function commandSource(value: unknown) {
+    switch (object(value).source) {
+        case 'voice': return 'Голосовая команда';
+        case 'admin-device': return 'Панель · управление устройством';
+        case 'admin-production': return 'Проверка команд · реальное оборудование';
+        case 'playground': return 'Симуляция · без управления оборудованием';
+        case 'preview': return 'Разбор фразы · без исполнения';
+        default: return '';
+    }
+}
+
 export function commandTrace(value: unknown, configuration?: ConfigurationDto | null) {
     const record = object(value), voice = object(record.last_voice);
     if (voice.wake_only === true || voice.reply_kind === 'wake_only') return {

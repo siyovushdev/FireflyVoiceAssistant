@@ -100,3 +100,18 @@ test('operational question never displays the previous command as its execution'
         assert.match(commandTrace({ last_voice: { ...voice, llm: { invoked: false, cloud } } }).route, /известные данные/);
     }
 });
+
+test('diagnostics keep newer panel commands, simulation and the previous voice dialogue apart', async () => {
+    const { diagnosticRecords, commandSource } = await import('../.test-build/adapters/commandTrace.js');
+    const status = {
+        last_voice: { transcript: 'погаси свет', command: { input: 'погаси свет', execution: { success: true } } },
+        last_command: { input: 'включи насос', source: 'admin-device', execution: { success: true } },
+    };
+    const { command, voice } = diagnosticRecords(status);
+    assert.equal(commandTrace(command).input, 'включи насос');
+    assert.match(commandSource(command), /Панель/);
+    assert.equal(commandTrace(voice).input, 'погаси свет');
+    assert.match(commandSource({ source: 'playground' }), /Симуляция/);
+    assert.match(commandSource({ source: 'preview' }), /без исполнения/);
+    assert.equal(diagnosticRecords({ last_voice: status.last_voice }).command, undefined);
+});

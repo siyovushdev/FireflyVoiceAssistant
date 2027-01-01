@@ -41,6 +41,21 @@ function reveal(control: EventTarget | null) {
     for (let parent = control.parentElement; parent; parent = parent.parentElement)
         if (parent instanceof HTMLDetailsElement) parent.open = true;
 }
+// The browser scrolls the focused control into the dialog's viewport, which
+// also contains the sticky actions. Account for their actual wrapped height.
+function revealFocus(event: FocusEvent) {
+    const control = event.target;
+    if (!(control instanceof HTMLElement) || control.closest('.task-header, .wizard-footer')) return;
+    requestAnimationFrame(() => {
+        const panel = dialog.value;
+        if (!panel || document.activeElement !== control || !control.matches(':focus-visible')) return;
+        const top = panel.querySelector('.task-header')!.getBoundingClientRect().bottom + 6;
+        const bottom = (panel.querySelector('.wizard-footer')?.getBoundingClientRect().top ?? panel.getBoundingClientRect().bottom) - 6;
+        const field = control.getBoundingClientRect();
+        if (field.top < top || field.bottom > bottom)
+            panel.scrollTop += field.top - top - Math.max(0, (bottom - top - field.height) / 2);
+    });
+}
 async function locate(path: string) {
     if (!canLocate(path)) return;
     if (path === '/import') { manual.showReview.value = false; await router.push('/advanced'); return; }
@@ -59,7 +74,7 @@ async function locate(path: string) {
 </script>
 
 <template>
-    <dialog ref="dialog" class="task-dialog" aria-labelledby="task-heading" @cancel.prevent="close">
+    <dialog ref="dialog" class="task-dialog" aria-labelledby="task-heading" @cancel.prevent="close" @focusin="revealFocus">
         <header class="task-header">
             <div>
                 <p class="eyebrow">{{ task?.proposal ? 'ПРЕДЛОЖЕНИЕ ИИ' : 'ПЛАН ИЗМЕНЕНИЙ' }}</p>

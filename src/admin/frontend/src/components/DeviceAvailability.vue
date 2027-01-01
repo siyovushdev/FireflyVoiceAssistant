@@ -6,11 +6,11 @@ defineProps<{ device: DeviceView }>();
     <div class="device-availability" :data-availability="device.availability">
         <span class="evidence" :class="device.availability">
             <i class="dot" :class="{ on: device.availability === 'online', issue: device.availability === 'offline' }"></i>
-            {{ device.availability === 'online' ? 'Онлайн' : device.availability === 'offline' ? 'Нет связи' : 'Доступность неизвестна' }}
+            {{ device.availability === 'online' ? 'Онлайн' : device.availability === 'offline' ? (device.availabilityReason === 'observation_disconnected' ? 'Нет связи' : 'Нет свежих данных') : 'Доступность неизвестна' }}
         </span>
         <small v-if="device.observationAge !== null">Данные получены {{ formatAge(device.observationAge) }}</small>
         <small v-if="device.availability === 'offline'">
-            {{ device.availabilityReason === 'observation_disconnected' ? 'Проверьте подключение устройства и связь с брокером MQTT.' : 'Устройство не отвечает больше минуты. Питание может оставаться включённым.' }}
+            {{ device.availabilityReason === 'observation_disconnected' ? 'Проверьте подключение устройства и связь с брокером MQTT.' : 'Показания устарели. Питание может оставаться включённым.' }}
         </small>
     </div>
 </template>

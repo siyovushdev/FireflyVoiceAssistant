@@ -3,8 +3,9 @@ import { readApi } from '../api/client.js';
 import { devices, sameGeneration, zones } from '../adapters/catalog.js';
 import type { ApiResponses, ReadEndpoint } from '../types/wire.js';
 
+export const refreshIntervalMs = 10_000;
 type Snapshot = { readonly [P in ReadEndpoint]?: ApiResponses[P] };
-export function createSystemStore(reader: typeof readApi = readApi) {
+export function createSystemStore(reader: typeof readApi = readApi, now = () => performance.now()) {
     const snapshot = shallowRef<Snapshot>({});
     const errors = shallowRef<Readonly<Record<string, string>>>({});
     const loading = shallowRef(false);
@@ -14,7 +15,20 @@ export function createSystemStore(reader: typeof readApi = readApi) {
     const active = computed(() => snapshot.value['/api/config/active']?.active ?? null);
     const states = computed(() => snapshot.value['/api/devices/state'] ?? null);
     const configuration = computed(() => active.value?.configuration ?? stored.value?.configuration ?? null);
-    const deviceViews = computed(() => configuration.value ? devices(configuration.value, active.value, errors.value['/api/devices/state'] || errors.value['/api/config/active'] ? null : states.value) : []);
+    // A reply from a request started before the tab was hidden cannot
+    // authorize a switch after resume, even if it completes later.
+    const visibilityVersion = shallowRef(0);
+    const sampledVersion = shallowRef(-1);
+    const needsSnapshot = computed(() => sampledVersion.value !== visibilityVersion.value);
+    const elapsed = shallowRef(0);
+    let sampledAt = 0;
+    function ageSnapshot() { elapsed.value = Math.max(0, now() - sampledAt); }
+    function invalidateSnapshot() { visibilityVersion.value++; }
+    const deviceViews = computed(() => {
+        if (!configuration.value) return [];
+        const unavailable = needsSnapshot.value || errors.value['/api/devices/state'] || errors.value['/api/config/active'];
+        return devices(configuration.value, active.value, unavailable ? null : states.value, elapsed.value);
+    });
     const zoneViews = computed(() => configuration.value ? zones(configuration.value) : []);
     const stateMismatch = computed(() => !!states.value && !sameGeneration(active.value, states.value.active));
     const pending = computed(() => !!stored.value && stored.value.hash !== active.value?.hash);
@@ -38,13 +52,14 @@ export function createSystemStore(reader: typeof readApi = readApi) {
         historyRequested ||= withHistory;
         while (pendingRefresh) {
             await pendingRefresh;
-            if (!afterMutation && !historyRequested) return;
+            if (!afterMutation && !historyRequested && !needsSnapshot.value) return;
         }
         const request = loadSnapshot(afterMutation);
         pendingRefresh = request;
         try { await request; } finally { if (pendingRefresh === request) pendingRefresh = null; }
     }
     async function loadSnapshot(force: boolean) {
+        const version = visibilityVersion.value;
         loading.value = true;
         const next: Record<string, unknown> = { ...snapshot.value };
         const failures: Record<string, string> = {};
@@ -59,12 +74,16 @@ export function createSystemStore(reader: typeof readApi = readApi) {
             await read('/api/config');
         if (live?.active?.generation_id === undefined || !sameGeneration(active.value, live.active))
             await read('/api/config/active');
+        const stateStarted = now();
         await read('/api/devices/state');
         const current = (next['/api/devices/state'] as ApiResponses['/api/devices/state'] | undefined)?.active;
         if (live && !failures['/api/devices/state'] && current && !sameGeneration(current, (next['/api/config/active'] as ApiResponses['/api/config/active'] | undefined)?.active))
             await read('/api/config/active');
         snapshot.value = { ...next } as Snapshot;
         errors.value = { ...failures };
+        sampledAt = stateStarted;
+        sampledVersion.value = version;
+        ageSnapshot();
         updatedAt.value = Date.now();
         loading.value = false;
 
@@ -73,12 +92,14 @@ export function createSystemStore(reader: typeof readApi = readApi) {
             historyRequested = false;
             historyLoading.value = true;
             await read('/api/executions');
+            ageSnapshot(); // History completion must not renew old readings.
             snapshot.value = { ...next } as Snapshot;
             errors.value = { ...failures };
             historyLoading.value = false;
         }
     }
-    return { historyLoading: readonly(historyLoading), snapshot: readonly(snapshot), errors: readonly(errors), loading: readonly(loading), updatedAt: readonly(updatedAt),
+    return { ageSnapshot, invalidateSnapshot, needsSnapshot, visibilityVersion: readonly(visibilityVersion),
+        historyLoading: readonly(historyLoading), snapshot: readonly(snapshot), errors: readonly(errors), loading: readonly(loading), updatedAt: readonly(updatedAt),
         status, stored, active, states, configuration, devices: deviceViews, zones: zoneViews, stateMismatch, pending, executions, health, refresh };
 }
 export const system = createSystemStore();

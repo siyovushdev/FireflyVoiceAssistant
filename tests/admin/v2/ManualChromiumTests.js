@@ -92,6 +92,24 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     await route('devices'); await click('Создать устройство'); await ready();
     assert.equal(await js(`document.querySelector('.capabilities').open`), false, 'start with simple power form');
     await click('Свойства и действия');
+    console.log('Keyboard focus stays between sticky actions on narrow screens');
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await js('document.querySelector("dialog .task-header button").focus()');
+    let visitedFields = 0;
+    for (let i = 0; i < 25; ++i) {
+        for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+        const field = await js(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+            const node = document.activeElement;
+            if (!node.matches('dialog input,dialog select,dialog textarea')) return resolve(null);
+            const rect = node.getBoundingClientRect();
+            const top = document.querySelector('dialog .task-header').getBoundingClientRect().bottom;
+            const bottom = document.querySelector('dialog .wizard-footer').getBoundingClientRect().top;
+            resolve({ visible: rect.top >= top && rect.bottom <= bottom, label: node.closest('label')?.innerText });
+        })))`);
+        if (field) { ++visitedFields; assert.ok(field.visible, 'focused field is visible: ' + field.label); }
+    }
+    assert.ok(visitedFields >= 6, 'Tab traversed the device form');
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     assert.ok(await js(`[...document.querySelectorAll('dialog button')].find(b => b.textContent === 'Удалить свойство').disabled`), 'Power is bound to ON/OFF actions');
     assert.match(await text(), /Перед удалением свойства измените результаты действий/);
     await click('Отмена');
@@ -193,6 +211,27 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     await route('devices'); await click('Измерительный блок'); await click('Настроить подключение'); await click('HTTP / REST →'); await select('Подключение', 'Контроллер цеха'); await click('Далее'); await check('Включить'); await fill('Путь', '/relay/2'); await click('Далее'); await click('Далее'); await click('Сохранить и применить'); await until(() => js('[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Подтвердить применение" && !b.disabled)'), 'shared binding review'); await apply();
     await route('connections'); await click('Редактировать общее подключение'); await click('HTTP / REST →'); await fill('Название подключения', 'Общий контроллер'); await click('Далее'); await select('Устройство (необязательно)', 'Вентилятор цеха'); await click('Далее'); assert.match(await text(), /Есть независимый GET/); assert.equal(await js('[...document.querySelectorAll("label")].find(l => l.firstChild?.textContent.trim() === "Путь *").querySelector("input").value'), '/relay/1'); await click('Далее'); await click('Сохранить и применить'); await until(async () => (await text()).includes('Затронуты устройства общего объекта'), 'shared consumers'); assert.match(await text(), /Измерительный блок/); assert.match(await text(), /Вентилятор цеха/); await apply();
     assert.equal((await api('/api/config')).configuration.observations.length, 1, 'Shared editor preserves selected device Observe');
+    console.log('Changing target keeps individual actions and observation in the shared HTTP wizard');
+    await route('connections'); await click('Редактировать общее подключение'); await click('HTTP / REST →'); await click('Далее');
+    await select('Устройство (необязательно)', 'Вентилятор цеха');
+    await fill('Путь', '/changed_fan', firstMapping); await click('Далее'); await fill('Путь', '/changed_read'); await click('Назад');
+    await select('Устройство (необязательно)', 'Измерительный блок'); await fill('Путь', '/changed_meter');
+    await select('Устройство (необязательно)', 'Вентилятор цеха');
+    assert.equal(await js('document.querySelector("dialog .mapping-editor .form-grid input").value'), '/changed_fan');
+    await click('Далее');
+    assert.equal(await js('document.querySelector("dialog .wizard .form-grid input").value'), '/changed_read');
+    await click('Далее');
+    const summary = await js('document.querySelector("dialog .review-connection").innerText');
+    for (const path of ['/changed_fan', '/changed_meter', '/changed_read']) assert.ok(summary.includes(path), 'review includes ' + path);
+    await click('Сохранить и применить');
+    await until(() => js('!!document.querySelector("dialog .review-change")'), 'shared HTTP plan');
+    const pendingHttp = JSON.parse(requests.filter(r => r.url.endsWith('/api/config/validate')).at(-1).body).configuration;
+    const target = name => pendingHttp.devices.find(d => d.name === name).id;
+    assert.ok(pendingHttp.bindings.some(b => b.target_id === target('Вентилятор цеха') && b.http.path === '/changed_fan'));
+    assert.ok(pendingHttp.bindings.some(b => b.target_id === target('Измерительный блок') && b.http.path === '/changed_meter'));
+    assert.ok(pendingHttp.observations.some(o => o.target_id === target('Вентилятор цеха') && o.http.path === '/changed_read'));
+    await click('Назад к плану'); await route('advanced'); await click('Перечитать основу и отбросить локальный план');
+    await until(noPlan, 'discard reviewed HTTP plan without applying');
     const beforeSeparate = (await api('/api/config')).configuration;
     await route('connections'); await click('Создать подключение'); await click('HTTP / REST →'); await fill('Название подключения', 'Резервный контроллер'); await fill('Endpoint', endpoint); await click('Далее'); await select('Устройство (необязательно)', 'Вентилятор цеха');
     assert.match(await text(), /Действие сохраняет отдельное подключение/);
@@ -217,6 +256,11 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     const typed = (await api('/api/config')).configuration.devices.find(d => d.name === 'Лабораторный стенд'); assert.deepEqual(typed.state.map(s => s.type), ['boolean', 'integer', 'number', 'enum', 'string']);
     console.log('E: unfinished imported B blocks full review; scoped probe A still works');
     await route('advanced'); const beforeImport = await api('/api/config'); const invalid = structuredClone(beforeImport.configuration); invalid.connections.push({ id: 'connection_unfinished', name: 'Незавершённое B', type: 'http', enabled: true, timeout_ms: 2000, http: { base_url: '' } });
+    const retired = structuredClone(beforeImport.configuration); retired.retired_ids.push('device_legacy');
+    await fill('Документ кандидата', JSON.stringify(retired)); await click('Проверить импорт и добавить в план'); await review();
+    assert.match(await js('document.querySelector("dialog .review-change").innerText'), /retired_ids/);
+    await click('Назад к плану'); await click('Перечитать основу и отбросить локальный план');
+    await until(noPlan, 'discard a plan that only changes retired IDs');
     await fill('Документ кандидата', JSON.stringify(invalid)); await click('Проверить импорт и добавить в план'); await until(() => js('!!document.querySelector("main section [role=alert]")'), 'inline import validation'); assert.equal(await js('document.querySelectorAll("main .task-errors .text-button").length'), 0, 'no dead navigation for unaddressable imported JSON error');
     await route('connections'); await click('Редактировать общее подключение'); await click('HTTP / REST →'); await click('Проверить доступность'); await until(async () => (await text()).includes('TCP-соединение установлено'), 'probe A despite B'); await click('Отмена');
     await click('Проверить изменения', 'main .manual-toolbar'); await until(async () => (await text()).includes('Непроверенный импорт блокирует'), 'unfinished import blocks review'); assert.equal(await js('[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Подтвердить применение" && !b.disabled)'), false); await click('Перейти к полю или сущности'); await until(() => js('location.hash === "#/advanced" && !document.querySelector("dialog[open]")'), 'blocking import navigation'); assert.equal((await api('/api/config')).hash, beforeImport.hash);

@@ -49,6 +49,15 @@ int main(int argc,char** argv){try{
     auto call=[&](const std::string& method,const std::string& path,Json body=Json::object()){const auto r=api.handle(method,path,method=="GET"?"":body.dump());return std::pair<int,Json>{r.status,Json::parse(r.body)};};
     auto identity=[&](){const auto s=store.current();return Json{{"revision",s->configuration().revision},{"hash",s->contentHash()}};};
     const auto initial=store.current()->contentHash();const auto initialState=call("GET","/api/devices/state").second;
+    auto retired=Json::parse(store.current()->canonicalJson());
+    retired["revision"]=retired.at("revision").get<int>()+1;
+    const auto revisionOnly=call("POST","/api/config/diff",{{"configuration",retired},{"base","stored"}});
+    check(revisionOnly.first==200 && revisionOnly.second.at("changes").empty(),"revision alone isn't an edit");
+    retired["retired_ids"].push_back("device_legacy");
+    const auto retirement=call("POST","/api/config/diff",{{"configuration",retired},{"base","stored"}});
+    check(retirement.first==200 && retirement.second.at("changes").size()==1 &&
+          retirement.second.at("changes").at(0).at("entity")=="retired_ids" &&
+          retirement.second.at("changes").at(0).at("after")==retired.at("retired_ids"),"retired ID survives standalone diff");
     model.raw=valid;
     auto reply=call("POST","/api/admin/suggest",{{"entity","location"},{"name","Цех упаковки"}});
     check(reply.first==200 && reply.second["suggestion"]["type"]=="workshop","AI draft endpoint");

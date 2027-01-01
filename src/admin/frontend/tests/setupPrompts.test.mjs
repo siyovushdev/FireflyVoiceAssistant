@@ -5,6 +5,7 @@ import { promptLimits, measurePrompt, planningLabel, containsPrivateCredentials 
 import { clone, powerOnly } from '../.test-build/adapters/editing.js';
 import * as setup from '../.test-build/stores/setup.js';
 import { setupAuth } from '../.test-build/api/setup.js';
+import { modelLabels, refreshLabels } from '../.test-build/stores/modelLabels.js';
 import { manual } from '../.test-build/stores/manual.js';
 const base = JSON.parse(readFileSync(new URL('../../../../config/empty-home.json', import.meta.url)));
 const limits = { message_codepoints: 12000, message_bytes: 48000 };
@@ -14,7 +15,7 @@ function candidate() {
     const c = clone(base), d = { id:'lamp', name:'Лампа', kind:'generic', room_id:null, enabled:true, spoken_aliases:['лампа'], state:[], action_ids:[] };
     c.devices.push(d); powerOnly(c,d); return c;
 }
-async function fixture(handler) {
+async function fixture(handler, model = () => ({ok:true,enabled:false,local_label:'Firefly',version:0,commands:'local',setup:'local',profiles:[]})) {
     const previous = globalThis.fetch, memory = new Map(), calls=[];
     globalThis.sessionStorage = { getItem:k=>memory.get(k)??null, setItem:(k,v)=>memory.set(k,v), removeItem:k=>memory.delete(k) };
     setupAuth.token=''; setup.session.value=null; setup.proposal.value=null; setup.setupBusy.value=false; setup.messagePending.value=false; setup.cancelBusy.value=false; setup.cancelRequested.value=false; setup.composer.value=''; setup.conversation.value=[]; setup.setupNotice.value=''; setup.sendFailed.value=false; setup.context();
@@ -23,7 +24,8 @@ async function fixture(handler) {
     const ctx={ calls, memory, get state(){return state;}, set state(v){state=v;}, close(){globalThis.fetch=previous;setupAuth.token='';setup.session.value=null;setup.proposal.value=null;setup.cancelRequested.value=false;} };
     globalThis.fetch=async(path, options={})=>{
         const body=options.body?JSON.parse(options.body):undefined; calls.push({path,body}); let reply;
-        if(path==='/api/setup/status'||path==='/api/setup/heartbeat')reply=state;
+        if(path==='/api/ai/models')reply=await model(state.active);
+        else if(path==='/api/setup/status'||path==='/api/setup/heartbeat')reply=state;
         else if(path==='/api/config')reply={ok:true,hash:'base',revision:1,configuration:base};
         else if(path==='/api/setup/start')reply=state={ok:true,active:true,status:'editing',limits,version:0,session_id:'owner',configuration:base};
         else if(path==='/api/config/validate')reply={ok:true,valid:true};
@@ -197,5 +199,81 @@ test('proposal edit cannot replace another tab’s newer draft or continue after
         assert.equal(ctx.calls.some(c => c.path === '/api/setup/draft'), false);
         assert.equal(manual.candidate.value.devices.length, 0);
         manual.cancel();
+    } finally { ctx.close(); }
+});
+
+test('Setup replaces pre-admission labels with the selection locked by the server, or blocks AI if unavailable', async () => {
+    const cloud = { ok:true, enabled:true, local_label:'Firefly', version:2, commands:'local', setup:'cloud1',
+        profiles:[{ id:'cloud1', provider:'openai', model:'fixture' }] };
+    const locked = [];
+    let available = true;
+    modelLabels.value = {commands:'Firefly', setup:'Firefly', localCommands:true, localSetup:true};
+    const ctx = await fixture(() => { throw Error('Unexpected mutation'); }, active => {
+        locked.push(active);
+        return available ? cloud : {ok:false};
+    });
+    try {
+        assert.deepEqual(locked, [true], 'read after admission');
+        assert.equal(modelLabels.value.localSetup, false);
+        assert.equal(modelLabels.value.setup, 'OpenAI · fixture');
+        available = false;
+        await setup.restoreSession();
+        assert.equal(modelLabels.value.setup, '');
+        setup.composer.value = 'Новая комната';
+        await setup.sendMessage();
+        assert.match(setup.setupIssues.value[0].message, /подтвердить модель/);
+        assert.equal(ctx.calls.some(c => c.path === '/api/setup/message'), false);
+        assert.equal(setup.composer.value, 'Новая комната');
+        available = true;
+        await refreshLabels(true);
+        assert.equal(modelLabels.value.localSetup, false);
+    } finally { ctx.close(); }
+});
+
+test('observer leaves a completed session with no stale proposal and an intact local plan', async () => {
+    const ctx = await fixture(() => { throw Error('Unexpected mutation'); });
+    try {
+        ctx.state = {...ctx.state, version: 3, configuration: candidate()};
+        setupAuth.token = '';
+        ctx.memory.clear();
+        const local = clone(base); local.system.name = 'Свой план';
+        manual.candidate.value = local;
+        await setup.restoreSession();
+        assert.equal(setup.owned.value, false);
+        assert.ok(setup.proposal.value);
+        assert.match(setup.setupNotice.value, /только просмотр/);
+        ctx.state = {...ctx.state, active:false, status:'cancelled_draft_saved'};
+        await setup.refreshSession();
+        assert.equal(setup.proposal.value, null);
+        assert.equal(setup.setupNotice.value, '');
+        assert.equal(manual.candidate.value.system.name, 'Свой план');
+        assert.equal(manual.dirty.value, true);
+    } finally { ctx.close(); }
+});
+
+test('new unsent editor text survives reload after rejection and before Setup, without saving secrets or retrying', async () => {
+    const ctx = await fixture(async (path, body, c) => c.state = {...c.state, version:1, configuration:candidate()});
+    try {
+        setup.composer.value = 'Прежняя просьба';
+        await setup.sendMessage();
+        await setup.rejectProposal();
+        assert.equal(JSON.parse(ctx.memory.get('firefly-v2-setup-owner')).sourceText, '');
+        for (const active of [true, false]) {
+            if (!active) {
+                ctx.state = {...ctx.state, active:false, status:'cancelled_draft_saved'};
+                await setup.pollStatus();
+            }
+            const text = active ? 'Новая просьба' : 'Заранее введённая просьба';
+            setup.composer.value = text;
+            assert.equal(setup.saveInputForReload(), true);
+            setup.composer.value = '';
+            await setup.restoreSession();
+            assert.equal(setup.composer.value, text);
+            assert.equal(ctx.memory.has('firefly-v2-setup-input'), false);
+        }
+        setup.composer.value = 'password=secret-example';
+        assert.equal(setup.saveInputForReload(), false);
+        assert.equal([...ctx.memory.values()].some(value => value.includes('secret-example')), false);
+        assert.equal(ctx.calls.filter(c=>c.path==='/api/setup/message').length,1);
     } finally { ctx.close(); }
 });

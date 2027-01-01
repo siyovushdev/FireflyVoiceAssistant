@@ -7,11 +7,13 @@ import { system } from '../stores/system.js';
 import TaskErrors from '../components/forms/TaskErrors.vue';
 import AdminVoice from '../components/AdminVoice.vue';
 import CommandTrace from '../components/CommandTrace.vue';
+const simulated = ref(false);
 const text = ref(''), busy = ref(false), voiceBusy = ref(false), issues = ref<Issue[]>([]), result = ref<AdminReply | null>(null), mode = ref('');
 async function run(execute: boolean, production: boolean) {
     if (busy.value || voiceBusy.value || manual.setup.value?.active || !text.value.trim()) return;
     if (production && !confirm(`Отправить настоящую команду устройствам?\n\n«${text.value}»`)) return;
     busy.value = true; issues.value = []; result.value = null;
+    simulated.value = execute && !production;
     mode.value = !execute ? 'Понять фразу · без исполнения' : production ? 'Выполнить дома · реальное оборудование' : 'Симуляция · виртуальное состояние';
     const progress = foreground.begin(execute ? 'command' : 'preview');
     try { result.value = await adminRequest('/api/test-command', { text: text.value, execute, production }); }
@@ -43,8 +45,8 @@ async function run(execute: boolean, production: boolean) {
             <h2>{{ result ? mode : 'Результат' }}</h2>
             <TaskErrors :issues="issues" />
             <template v-if="result">
-                <CommandTrace :record="result" :configuration="system.configuration.value" />
-                <p>Фактическое состояние смотрите в <RouterLink to="/devices">карточке устройства</RouterLink> после получения ответа от него.</p>
+                <CommandTrace :record="result" :simulated="simulated" :configuration="system.configuration.value" />
+                <p v-if="!simulated">Фактическое состояние смотрите в <RouterLink to="/devices">карточке устройства</RouterLink> после получения ответа от него.</p>
                 <details><summary>Технические сведения</summary><pre>{{ JSON.stringify(result, null, 2) }}</pre></details>
             </template>
             <p v-else-if="!issues.length" class="muted">{{ busy ? 'Ждём ответ…' : 'Здесь появятся выбранные устройства и действия или причина отказа.' }}</p>
