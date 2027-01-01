@@ -351,6 +351,13 @@ int main(int argc, char** argv) {
             execute({"power_off", "lamp_a", {{"level", actions::Scalar(std::int64_t{10})}}}, execution::ExecutionIntent::Production);
             check(property("level").value == actions::Scalar(std::int64_t{10}) && property("level").knowledge == execution::StateKnowledge::Predicted,
                 "present optional argument updates its field as Predicted");
+            executor.observe({"lamp_a", {{"power", actions::Scalar(false)}}, ++clockMs, clockMs});
+            executor.production().markUnreachable("lamp_a", clockMs);
+            executor.observe({"lamp_a", {{"level", actions::Scalar(std::int64_t{15})}}, ++clockMs, clockMs});
+            check(execution::isStaleForControl(property("power"), clockMs), "an unrelated observation cannot revalidate power after transport loss");
+            check(!execution::isStaleForControl(property("level"), clockMs), "a new observation restores its own field");
+            executor.observe({"lamp_a", {{"power", actions::Scalar(true)}}, ++clockMs, clockMs});
+            check(!execution::isStaleForControl(property("power"), clockMs), "a power observation restores switching");
         }
 
         // --- Stale (deterministic clock, no sleep) ---

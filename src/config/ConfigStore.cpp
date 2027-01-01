@@ -353,6 +353,9 @@ Catalog ConfigStore::initialize(const Catalog& candidate) {
     if (exists(store.directory.get(), CurrentFile)) throw ConfigError("already_initialized", "", "Store already has a committed document");
     return commit(store.directory.get(), candidate, {}, fault_);
 }
+Catalog ConfigStore::previewSave(const Catalog& candidate, const Catalog& previous) {
+    return nextRevision(candidate, previous);
+}
 Catalog ConfigStore::save(const Catalog& candidate, const ExpectedRevision& expected) {
     LockedStore store(directory_); noPending(store.directory.get());
     const auto previous = readCatalog(store.directory.get(), CurrentFile);

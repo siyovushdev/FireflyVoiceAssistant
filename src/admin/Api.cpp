@@ -460,9 +460,14 @@ HttpReply Api::handle(std::string_view method, std::string_view path, std::strin
             reply["ok"] = true; reply["saved"] = false; reply["applied"] = false;
         } else if (path == "/api/config/diff") {
             members(request, {"configuration","base"});
-            const auto next = config::ConfigLoader::fromJson(request.at("configuration").dump());
+            const auto proposed = config::ConfigLoader::fromJson(request.at("configuration").dump());
+            const auto stored = impl_->store.current();
+            // Always project against stored, even when comparing the result to active.
+            // Activating an already saved document does not create another revision.
+            const auto next = proposed->contentHash() == stored->contentHash() ? stored :
+                config::ConfigStore::previewSave(proposed, stored);
             Json previous;
-            if (request.at("base") == "stored") previous = Json::parse(impl_->store.current()->canonicalJson());
+            if (request.at("base") == "stored") previous = Json::parse(stored->canonicalJson());
             else if (request.at("base") == "active") {
                 const auto live = impl_->runtime.observe();
                 std::lock_guard<std::mutex> lock(impl_->state);
@@ -476,7 +481,10 @@ HttpReply Api::handle(std::string_view method, std::string_view path, std::strin
                 } else previous = active.at("configuration");
             } else throw std::invalid_argument("Unknown diff base");
             reply = {{"ok",true},{"changes",Json::parse(configurationDiff(previous.dump(),next->canonicalJson()))}};
-            if (request.at("base") == "active") {
+            if (request.at("base") == "stored") {
+                reply["projected"] = {{"revision",next->configuration().revision},{"hash",next->contentHash()},
+                    {"retired_ids",next->configuration().retiredIds}};
+            } else {
                 const auto state = impl_->invoke({{"method","state_diff"},{"configuration",Json::parse(next->canonicalJson())}});
                 if (state.value("ok",false)) { reply["state_reconciliation"] = state;for(const auto& change:state.at("changes"))reply["changes"].push_back(change); }
             }

@@ -43,6 +43,9 @@ class Handler(socketserver.BaseRequestHandler):
         response = json.dumps({'on': self.server.power}).encode()
         status = b'200 OK'
         if method == 'GET':
+            if self.server.mode == 'timeout':
+                self.request.recv(1)  # Hold the reply until the HTTP client gives up.
+                return
             if self.server.mode == 'http_error': status = b'500 Failure'
             if self.server.mode == 'malformed': response = b'{'
             if self.server.mode == 'wrong_type': response = b'{"on":"true"}'
@@ -140,6 +143,41 @@ class ManualApiTests(ManualApiFixture):
         blocked(True)  # A prediction is not an observation.
         self.assertEqual([m for m, _ in self.equipment.requests], ['GET', 'POST'])
         self.assertEqual([item['source'] for item in self.api('/api/executions')[1]['executions']], ['admin-device'])
+
+    def test_switch_needs_a_new_read_after_transport_loss(self):
+        def read(mode, expected_status):
+            self.equipment.mode = mode
+            status, reply = self.api('/api/devices/poll', {'target_id': 'device_fan', 'expected_hash': self.active['hash']})
+            self.assertEqual(status, expected_status, reply)
+            return next(d for d in self.api('/api/devices/state')[1]['devices'] if d['targetId'] == 'device_fan')
+
+        before = read('', 200)['properties']['power']
+        self.assertIs(before['value'], False)
+        self.assertFalse(before['stale'])
+        self.equipment.power = True
+        # A TCP timeout invalidates the earlier reading. Even a reply from
+        # the device cannot restore it if the body contains no usable state.
+        for mode, connectivity in [('timeout', 'unreachable'), ('malformed', 'reachable')]:
+            device = read(mode, 422)
+            self.assertEqual(device['connectivity'], connectivity)
+            power = device['properties']['power']
+            self.assertEqual(power['observed_at_ms'], before['observed_at_ms'])
+            self.assertIs(power['last_observed_value'], False)
+            self.assertTrue(power['stale'])
+            status, reply = self.command(expected_power=False)
+            self.assertEqual(status, 422, reply)
+            self.assertEqual(reply['errors'][0]['code'], 'stale_power')
+            self.assertIsNone(reply['execution'])
+
+        after = read('', 200)['properties']['power']
+        self.assertIs(after['value'], True)
+        self.assertFalse(after['stale'])
+        status, reply = self.command(text='выключи вентилятор в цехе', expected_power=True,
+            expected_action={'target_id': 'device_fan', 'action_id': 'action_off', 'arguments': {}})
+        self.assertEqual(status, 200, reply)
+        self.assertIs(self.equipment.power, False)
+        self.assertEqual([m for m, _ in self.equipment.requests], ['GET', 'GET', 'GET', 'GET', 'POST'])
+        self.assertEqual(len(self.api('/api/executions')[1]['executions']), 1)
 
     def test_setup_ownership_and_command_block(self):
         status, session = self.api('/api/setup/start', {})

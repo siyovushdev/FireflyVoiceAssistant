@@ -34,16 +34,27 @@ const filtered = computed(() => devices.value.filter(device => {
 }));
 const draft = computed(() => manual.dirty.value ? manual.candidate.value : null);
 const draftZones = computed(() => draft.value ? zonesFor(draft.value) : []);
-const choices = computed(() => [...zones.value, ...draftZones.value.filter(z => !zones.value.some(active => active.id === z.id))]);
+// A deletion belongs to the reviewed base, which may be newer than Runtime.
+const base = computed(() => draft.value && manual.base.value?.configuration);
+const baseZones = computed(() => base.value ? zonesFor(base.value) : []);
+const choices = computed(() => {
+    const byId = new Map(zones.value.map(zone => [zone.id, zone]));
+    for (const zone of [...baseZones.value, ...draftZones.value]) {
+        if (status.value === 'changed' || !byId.has(zone.id)) byId.set(zone.id, zone);
+    }
+    return [...byId.values()];
+});
 const changed = computed(() => {
-    if (!draft.value || !manual.base.value || status.value && status.value !== 'changed') return [];
-    return changedDevices(manual.base.value.configuration, draft.value).map(d => ({
+    if (!draft.value || !base.value || status.value && status.value !== 'changed') return [];
+    return changedDevices(base.value, draft.value).map(d => ({
         id: d.id, name: d.name, change: d.change, zone: d.room_id ?? UNASSIGNED_ZONE,
-        location: (d.change === 'removed' ? zones.value : draftZones.value).find(z => z.id === d.room_id)?.path ?? 'Без зоны',
+        location: d.room_id === null ? 'Без зоны' :
+            (d.change === 'removed' ? baseZones.value : draftZones.value).find(z => z.id === d.room_id)?.path ?? 'Зона недоступна',
     })).filter(d => (!selectedZone.value || d.zone === selectedZone.value) &&
         (d.name + ' ' + d.location).toLocaleLowerCase('ru').includes(query.value));
 });
-const unassigned = computed(() => devices.value.some(d => d.locationId === null) || draft.value?.devices.some(d => d.room_id === null));
+const unassigned = computed(() => devices.value.some(d => d.locationId === null) ||
+    draft.value?.devices.some(d => d.room_id === null) || base.value?.devices.some(d => d.room_id === null));
 </script>
 <template>
     <div class="catalog-head">

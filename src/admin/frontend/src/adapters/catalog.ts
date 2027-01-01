@@ -31,9 +31,9 @@ export function zones(config: ConfigurationDto): ZoneView[] {
     return config.rooms.map(zone => ({ id: zone.id, name: zone.name, parentId: zone.metadata?.parent_id ?? null,
         description: zone.metadata?.description ?? '', path: path(zone.id), deviceCount: config.devices.filter(d => d.room_id === zone.id).length }));
 }
-function propertyView(id: string, name: string, unit: string, property: PropertyDto | undefined, elapsed: number): PropertyView {
+function propertyView(id: string, name: string, unit: string, property: PropertyDto | undefined, elapsed: number, unreachable: boolean): PropertyView {
     const observationAge = property?.observation_age_ms == null ? null : property.observation_age_ms + elapsed;
-    const stale = !!property?.stale || (property?.knowledge === 'confirmed' && (observationAge ?? elapsed) > stateTtlMs);
+    const stale = !!property?.stale || (property?.knowledge === 'confirmed' && (unreachable || (observationAge ?? elapsed) > stateTtlMs));
     const known = property && ['predicted', 'confirmed'].includes(property.knowledge) && property.value !== null;
     const display = (v: unknown) => typeof v === 'boolean' ? (id === 'power'
         ? (v ? 'Да / включено' : 'Нет / выключено') : (v ? 'Да' : 'Нет'))
@@ -55,7 +55,7 @@ export function properties(device: DeviceDto, state?: DeviceStateDto, elapsed = 
     const fields = device.kind === 'light' ? [{ id: 'brightness', name: 'Яркость', unit: '%' }]
         : device.kind === 'entrance_door' ? [{ id: 'position', name: 'Положение', unit: '' }] : device.state ?? [];
     // Config initial and legacy/playground state are intentionally never read here.
-    return fields.map(field => propertyView(field.id, field.name, field.unit ?? '', state?.properties[field.id], elapsed));
+    return fields.map(field => propertyView(field.id, field.name, field.unit ?? '', state?.properties[field.id], elapsed, state?.connectivity === 'unreachable'));
 }
 export function devices(config: ConfigurationDto, active: CatalogDto | null, state: StatesDto | null, elapsed = 0): DeviceView[] {
     const locations = zones(config);
@@ -64,6 +64,7 @@ export function devices(config: ConfigurationDto, active: CatalogDto | null, sta
         const evidence = coherent ? state?.devices.find(item => item.targetId === device.id) : undefined;
         const observationAge = evidence?.observation_age_ms == null ? null : evidence.observation_age_ms + elapsed;
         const expired = evidence?.availability === 'online' && (observationAge ?? elapsed) > stateTtlMs;
+        const interrupted = evidence?.availability === 'online' && evidence.connectivity === 'unreachable';
         const actions = config.actions.filter(action => device.action_ids.includes(action.id));
         const usable = actions.filter(action => action.enabled);
         const bindings = config.bindings.filter(binding => binding.target_id === device.id && usable.some(action => action.id === binding.action_id));
@@ -83,8 +84,8 @@ export function devices(config: ConfigurationDto, active: CatalogDto | null, sta
             reachability: evidence?.connectivity === 'reachable' ? 'Последний обмен успешен' : evidence?.connectivity === 'unreachable' ? 'Последняя попытка связи неуспешна' : 'Связь не проверена',
             lastSuccess: evidence?.last_success_at_ms ?? null,
             observationMode: observationMode(config, device.id),
-            availability: expired ? 'offline' : evidence?.availability ?? 'unknown',
-            availabilityReason: expired ? 'telemetry_timeout' : evidence?.availability_reason ?? 'no_observation',
+            availability: expired ? 'offline' : interrupted ? 'unknown' : evidence?.availability ?? 'unknown',
+            availabilityReason: expired ? 'telemetry_timeout' : interrupted ? 'transport_unreachable' : evidence?.availability_reason ?? 'no_observation',
             lastObservation: evidence?.last_observation_at_ms ?? null, observationAge };
     });
 }

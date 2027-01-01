@@ -9,6 +9,7 @@ fs.mkdirSync(path.join(temp, 'store'), { mode: 0o700 }); fs.mkdirSync(artifacts,
 const log = fs.openSync(path.join(artifacts, 'server.log'), 'w'), failFile = path.join(temp, 'fail-apply');
 let server, chrome, socket, output = '', nextId = 0, url, power = false;
 let holdPath = '', heldRequest = null;
+let dropSaveReply = false, droppedStatus;
 const pending = new Map(), requests = [], external = [], exceptions = [], hardware = [];
 let tcpConnections = 0, prompts = 0;
 const mock = http.createServer((req, res) => { let body = ''; req.on('data', b => body += b); req.on('end', () => { hardware.push({ method: req.method, url: req.url, body }); if (req.method === 'POST') power = JSON.parse(body).on; const response = JSON.stringify({ on: power }); res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(response) }); res.end(response); }); });
@@ -62,6 +63,60 @@ async function apply() { await slowAction('/api/config', 'Сохраняем к�
 async function planDevice(name, button) { await js(`(() => { const row = [...document.querySelectorAll('main .panel .inline-actions')].find(n => n.querySelector('strong')?.textContent === ${JSON.stringify(name)}); const b = [...row.querySelectorAll('button')].find(n => n.textContent === ${JSON.stringify(button)}); b.click(); })()`); await until(() => js('!!document.querySelector("dialog[open]")'), 'device task'); }
 async function api(endpoint) { const r = await fetch(url + endpoint); assert.equal(r.status, 200); return r.json(); }
 async function screenshot(name) { const r = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true }); fs.writeFileSync(path.join(artifacts, name + '.png'), Buffer.from(r.data, 'base64')); }
+// The second client saves a room and a device without activating them. The
+// operator removes both, then loses the successful save response in transit.
+async function removedZoneAndLostSave() {
+    await click('Назад к плану');
+    const initial = await api('/api/config');
+    const expanded = structuredClone(initial.configuration);
+    const zone = { ...expanded.rooms[0], id: 'zone_hangar', name: 'Ангар',
+        speech: { mentions: ['ангар'], locations: ['в ангаре'] } };
+    expanded.rooms.push(zone);
+    const fan = expanded.devices.find(d => d.name === 'Вентилятор цеха');
+    expanded.devices.push({ ...fan, id: 'device_extra', name: 'Помпа', spoken_aliases: ['помпа'], room_id: zone.id });
+    const saved = await fetch(url + '/api/config', {
+        method: 'PUT', headers: { 'X-Firefly-Admin': '1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ configuration: expanded, expected: { revision: initial.revision, hash: initial.hash } }),
+    });
+    assert.equal(saved.status, 200);
+    const stored = await saved.json();
+    assert.equal((await api('/api/config/active')).active.hash, initial.hash);
+
+    await route('advanced');
+    await click('Перечитать основу и отбросить локальный план');
+    await fill('Документ кандидата', JSON.stringify({ ...initial.configuration, revision: stored.revision }));
+    await click('Проверить импорт и добавить в план');
+    await until(async () => (await text()).includes('Кандидат принят в план'), 'staged removals');
+    await route('devices');
+    await click('Фильтры');
+    await select('Показать', 'Изменения в плане', '#filters');
+    await click('Ангар', '.rooms');
+    await until(() => js('document.querySelector(".planned")?.innerText.includes("Помпа")'), 'filter by removed stored room');
+    assert.match(await js('document.querySelector(".planned small").innerText'), /Ангар · Удаление/);
+    await click('Без зоны', '.rooms');
+    await until(() => js('!document.querySelector(".planned")'), 'removed device is not unassigned');
+
+    await review();
+    const writes = requests.filter(r => r.method === 'PUT').length;
+    const applies = requests.filter(r => r.url.endsWith('/api/config/apply')).length;
+    dropSaveReply = true;
+    await click('Подтвердить применение');
+    await until(async () => (await text()).includes('Версия сохранена, но не активирована'), 'identify lost successful Save');
+    assert.equal(droppedStatus, 200);
+    const after = await api('/api/config');
+    assert.equal(after.revision, stored.revision + 1);
+    assert.ok(after.configuration.retired_ids.includes('device_extra'));
+    assert.ok(after.configuration.retired_ids.includes('zone_hangar'));
+    await click('Назад к плану');
+    await review();
+    assert.match(await text(), /изменения уже сохранены/);
+    assert.doesNotMatch(await text(), /изменилась в другой вкладке/);
+    assert.equal(requests.filter(r => r.method === 'PUT').length, writes + 1);
+    assert.equal(requests.filter(r => r.url.endsWith('/api/config/apply')).length, applies);
+    assert.equal((await api('/api/config/active')).active.hash, initial.hash);
+    await click('Назад к плану');
+}
+
 (async () => {
     await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
     const endpoint = `http://127.0.0.1:${mock.address().port}`;
@@ -79,7 +134,20 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     socket.onmessage = e => { const m = JSON.parse(e.data); if (m.id) { const p = pending.get(m.id); pending.delete(m.id); if (p) m.error ? p.reject(m.error) : p.resolve(m.result); }
         else if (m.method === 'Runtime.exceptionThrown') exceptions.push(m.params);
         else if (m.method === 'Page.javascriptDialogOpening') { prompts++; send('Page.handleJavaScriptDialog', { accept: true }); }
-        else if (m.method === 'Fetch.requestPaused') { const { request, requestId } = m.params; requests.push({ url: request.url, method: request.method, body: request.postData }); if (holdPath && request.url.endsWith(holdPath) && request.method !== 'GET') { heldRequest = requestId; return; } const safe = request.url.startsWith(url + '/') || request.url.startsWith('blob:' + url); if (!safe) external.push(request); send(safe ? 'Fetch.continueRequest' : 'Fetch.failRequest', safe ? { requestId } : { requestId, errorReason: 'BlockedByClient' }); }
+        else if (m.method === 'Fetch.requestPaused') {
+            const { request, requestId } = m.params;
+            if (dropSaveReply && request.method === 'PUT' && request.url === url + '/api/config') {
+                if (m.params.responseStatusCode !== undefined) {
+                    droppedStatus = m.params.responseStatusCode;
+                    dropSaveReply = false;
+                    send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
+                    return;
+                }
+                requests.push({ url: request.url, method: request.method, body: request.postData });
+                send('Fetch.continueRequest', { requestId, interceptResponse: true });
+                return;
+            }
+            requests.push({ url: request.url, method: request.method, body: request.postData }); if (holdPath && request.url.endsWith(holdPath) && request.method !== 'GET') { heldRequest = requestId; return; } const safe = request.url.startsWith(url + '/') || request.url.startsWith('blob:' + url); if (!safe) external.push(request); send(safe ? 'Fetch.continueRequest' : 'Fetch.failRequest', safe ? { requestId } : { requestId, errorReason: 'BlockedByClient' }); }
     };
     await send('Runtime.enable'); await send('Page.enable'); await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -265,7 +333,18 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     await route('connections'); await click('Редактировать общее подключение'); await click('HTTP / REST →'); await click('Проверить доступность'); await until(async () => (await text()).includes('TCP-соединение установлено'), 'probe A despite B'); await click('Отмена');
     await click('Проверить изменения', 'main .manual-toolbar'); await until(async () => (await text()).includes('Непроверенный импорт блокирует'), 'unfinished import blocks review'); assert.equal(await js('[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Подтвердить применение" && !b.disabled)'), false); await click('Перейти к полю или сущности'); await until(() => js('location.hash === "#/advanced" && !document.querySelector("dialog[open]")'), 'blocking import navigation'); assert.equal((await api('/api/config')).hash, beforeImport.hash);
     await route('advanced'); assert.match(await js('document.querySelector("main textarea").value'), /connection_unfinished/); await click('Отбросить импорт');
-    const imported = structuredClone(beforeImport.configuration); imported.system.name = 'Ручной импорт стенда'; await fill('Документ кандидата', JSON.stringify(imported)); await click('Проверить импорт и добавить в план'); await until(async () => (await text()).includes('Кандидат принят в план'), 'import candidate'); assert.equal((await api('/api/config')).hash, beforeImport.hash); await review(); await apply();
+    const imported = structuredClone(retired); imported.system.name = 'Ручной импорт стенда'; await fill('Документ кандидата', JSON.stringify(imported)); await click('Проверить импорт и добавить в план'); await until(async () => (await text()).includes('Кандидат принят в план'), 'import candidate'); assert.equal((await api('/api/config')).hash, beforeImport.hash); await review(); await apply();
+    const archived = await api('/api/config');
+    assert.ok(archived.configuration.retired_ids.includes('device_legacy'));
+    const unretire = structuredClone(archived.configuration);
+    unretire.retired_ids = unretire.retired_ids.filter(id => id !== 'device_legacy');
+    await fill('Документ кандидата', JSON.stringify(unretire));
+    await click('Проверить импорт и добавить в план');
+    await click('Проверить изменения', 'main .manual-toolbar');
+    await until(async () => (await text()).includes('Изменений нет.'), 'archive cannot shrink by importing fewer IDs');
+    assert.equal(await js('[...document.querySelectorAll("dialog button")].some(b=>b.textContent.includes("Подтвердить применение"))'), false);
+    await click('Назад к плану');
+    assert.equal((await api('/api/config')).hash, archived.hash);
     await route('advanced'); await click('Экспорт сохранённой конфигурации'); await click('Экспорт локального плана');
     await js('[...document.querySelectorAll("main button")].find(b => b.textContent === "Восстановить в план").click()'); await until(async () => (await text()).includes('Кандидат принят в план'), 'restore candidate');
     await click('Перечитать основу и отбросить локальный план'); await until(() => js('!document.querySelector("dialog[open]")'), 'reset candidate'); await click('Восстановить целостность'); await until(async () => (await text()).includes('Reconcile завершён'), 'recovery');
@@ -290,6 +369,7 @@ async function screenshot(name) { const r = await send('Page.captureScreenshot',
     assert.equal((await api('/api/config/active')).active.hash, saved.hash);
     assert.equal((await api('/api/config')).revision, saved.revision, 'activation never saves a duplicate revision');
     assert.equal(requests.filter(r => r.method === 'PUT' || r.url.endsWith('/api/config/apply')).length, writesBefore + 3);
+    await removedZoneAndLostSave();
     assert.equal(hardware.length, 5); assert.deepEqual(external, []); assert.deepEqual(exceptions, []);
     fs.writeFileSync(path.join(artifacts, 'acceptance.json'), JSON.stringify({ passed: true, requests, hardware, tcpConnections, url }, null, 2));
     console.log('PASS B2 visible manual controls, task/review/CAS lifecycle, shared consumers, exact hardware counts, partial Apply, offline and responsive UI');

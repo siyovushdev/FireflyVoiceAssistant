@@ -9,12 +9,15 @@ import { zoneSpeechIssues } from '../adapters/manualValidation.js';
 
 export type TaskKind = 'system' | 'zone' | 'device' | 'connection';
 export interface TaskBuffer { kind: TaskKind; id: string; buffer: Draft; isNew: boolean; version: number; proposal?: ConfigurationDto }
-interface Review { mode: 'save' | 'activate' | 'unchanged'; inSetup: boolean; candidate: ConfigurationDto; stored: CatalogDto; active: CatalogDto | null; version: number; storedDiff: AdminReply; activeDiff: AdminReply; validation: AdminReply }
+interface SaveDiff extends AdminReply {
+    readonly projected?: Identity & { readonly retired_ids: readonly string[] };
+}
+interface Review { mode: 'save' | 'activate' | 'unchanged'; inSetup: boolean; candidate: ConfigurationDto; stored: CatalogDto; active: CatalogDto | null; version: number; storedDiff: SaveDiff; activeDiff: AdminReply; validation: AdminReply }
 export interface SetupBridge {
     owns(): boolean;
     ready(proposal?: ConfigurationDto): boolean;
     sync(configuration: ConfigurationDto): Promise<ConfigurationDto>;
-    apply(): Promise<void>;
+    apply(): Promise<CatalogDto>;
 }
 export function createManualStore(api = adminRequest, read = readApi, refresh = () => system.refresh(true)) {
     let bridge: SetupBridge | undefined;
@@ -129,9 +132,12 @@ export function createManualStore(api = adminRequest, read = readApi, refresh = 
             const stored = await read('/api/config');
             if (stored.hash !== base.value!.hash) throw Error('Сохранённая конфигурация изменилась в другой вкладке. План сохранён локально; экспортируйте его и перечитайте основу в разделе «Дополнительно».');
             const active = (await read('/api/config/active')).active;
-            const next = freezeDeep(clone(candidate.value!)), reviewedVersion = version.value;
-            const validation = await api('/api/config/validate', { configuration: next });
-            const storedDiff = await api('/api/config/diff', { configuration: next, base: 'stored' });
+            const input = freezeDeep(clone(candidate.value!)), reviewedVersion = version.value;
+            const validation = await api('/api/config/validate', { configuration: input });
+            const storedDiff = await api<SaveDiff>('/api/config/diff', { configuration: input, base: 'stored' });
+            // The archive is cumulative. Show the exact IDs the store will keep,
+            // including IDs of entities removed by this plan.
+            const next = storedDiff.projected ? freezeDeep({ ...input, retired_ids: storedDiff.projected.retired_ids }) : input;
             const activeDiff = await api('/api/config/diff', { configuration: next, base: 'active' });
             if (version.value !== reviewedVersion || task.value) throw Error('План изменился. Повторите проверку.');
             if (!Array.isArray(storedDiff.changes)) throw Error('Сервер не подтвердил список изменений. Повторите проверку.');
@@ -165,9 +171,7 @@ export function createManualStore(api = adminRequest, read = readApi, refresh = 
                 if (setup.value?.active) {
                     stage('setupApply');
                     submitted = true;
-                    await bridge!.apply();
-                    saved = await read('/api/config');
-                    base.value = saved; candidate.value = saved.configuration;
+                    saved = await bridge!.apply();
                 } else {
                     if (reviewed.mode === 'activate') saved = stored;
                     else {
@@ -181,7 +185,15 @@ export function createManualStore(api = adminRequest, read = readApi, refresh = 
                 }
                 stage('verify');
                 const activated = (await read('/api/config/active')).active;
-                if (!equalIdentity(activated, saved)) throw Error('Активная версия не совпала с сохранённой.');
+                if (reviewed.inSetup) {
+                    const current = await read('/api/config');
+                    if (!equalIdentity(current, saved) || !equalIdentity(activated, saved)) {
+                        outcome.value = 'После применения конфигурация изменилась. План остался в этой вкладке.';
+                        issues.value = [{ code: 'apply_conflict', path: '', message: 'Сохранённая или активная версия уже отличается от результата применения. Проверьте изменения перед повторным применением.' }];
+                        return;
+                    }
+                    base.value = saved; candidate.value = saved.configuration;
+                } else if (!equalIdentity(activated, saved)) throw Error('Активная версия не совпала с сохранённой.');
                 outcome.value = 'Изменения применены. Активная версия проверена.';
             } catch (error) {
                 stage('verify');
@@ -191,19 +203,18 @@ export function createManualStore(api = adminRequest, read = readApi, refresh = 
                     throw error;
                 }
                 outcome.value = saved ? 'Сохранение подтверждено. Статус применения неизвестен.' : 'Сохранение и применение не подтверждены.';
-                // A different stored hash alone may belong to another tab. On a
-                // lost save response compare the reviewed document, without retrying.
+                // Lost PUT: compare the exact revision and hash projected before
+                // saving. Recomputing a diff against a new base could hide another
+                // client's edits to the cumulative archive.
                 try {
                     const stored = await read('/api/config');
-                    if (!saved && error instanceof AdminError && error.uncertain && stored.revision === reviewed.stored.revision + 1) {
-                        const diff = await api('/api/config/diff', { configuration: reviewed.candidate, base: 'stored' });
-                        if (Array.isArray(diff.changes) && !diff.changes.length && equalIdentity(stored, await read('/api/config'))) {
-                            saved = stored;
-                            base.value = saved; candidate.value = saved.configuration;
-                        }
+                    if (!saved && error instanceof AdminError && error.uncertain &&
+                        stored.revision === reviewed.stored.revision + 1 && equalIdentity(stored, reviewed.storedDiff.projected ?? null)) {
+                        saved = stored;
+                        base.value = saved; candidate.value = saved.configuration;
                     }
                     const active = (await read('/api/config/active')).active;
-                    if (saved && equalIdentity(active, saved)) outcome.value = 'Активная версия подтверждена после повторного чтения.';
+                    if (saved && equalIdentity(stored, saved) && equalIdentity(active, saved)) outcome.value = 'Активная версия подтверждена после повторного чтения.';
                     else if (saved && equalIdentity(stored, saved)) outcome.value = 'Версия сохранена, но не активирована.';
                     if (!equalIdentity(active, stored)) outcome.value += ' Сохранённая и активная версии различаются.';
                 } catch { outcome.value += ' Проверить состояние не удалось. Повторите только чтение статуса.'; }

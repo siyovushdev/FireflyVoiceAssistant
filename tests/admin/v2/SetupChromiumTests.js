@@ -11,6 +11,7 @@ const entryGate = path.join(temp, 'entry-gate'); fs.writeFileSync(entryGate, 'ho
 const log = fs.openSync(path.join(artifacts, 'server.log'), 'w'), failFile = path.join(temp, 'fail-apply');
 let server, chrome, socket, output = '', nextId = 0, url, power = false;
 let holdPath = '', heldRequest = null;
+let holdApplyReply = false, delayedApply;
 const pending = new Map(), requests = [], external = [], exceptions = [], hardware = [];
 let tcpConnections = 0, tcpBytes = 0, holdStt = false, pendingStt = null;
 const sttResult = Buffer.from(JSON.stringify({ok:true,text:'Добавь вентилятор в Цех'})).toString('base64');
@@ -72,6 +73,46 @@ async function checkViewports(page) {
         await screenshot(page + '-' + width);
     }
 }
+// Delay the reply only after the actual C++ server has published the plan.
+// A second client saves and activates another revision before the UI verifies it.
+async function newerRevisionAfterApply() {
+    await route('advanced');
+    await click('Перечитать основу и отбросить локальный план');
+    await route('setup');
+    await click('Начать настройку');
+    await until(() => js('!!document.querySelector(".setup-fields:enabled")'), 'new owner ready');
+    await route('system');
+    await click('Голос и название системы');
+    await fill('Название системы', 'План Альфа');
+    await stage();
+    await review();
+    holdApplyReply = true;
+    await click('Подтвердить применение');
+    await until(() => delayedApply, 'committed Setup response');
+    assert.equal(delayedApply.responseStatusCode, 200);
+    const first = await api('/api/config');
+    assert.equal(first.configuration.system.name, 'План Альфа');
+    assert.equal((await api('/api/config/active')).active.hash, first.hash);
+    const write = async (method, endpoint, body) => {
+        const response = await fetch(url + endpoint, { method,
+            headers: { 'X-Firefly-Admin': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        assert.equal(response.status, 200);
+        return response.json();
+    };
+    first.configuration.system.name = 'План Бета';
+    const second = await write('PUT', '/api/config', { configuration: first.configuration,
+        expected: { hash: first.hash, revision: first.revision } });
+    await write('POST', '/api/config/apply', { expected: { hash: second.hash, revision: second.revision } });
+    await send('Fetch.continueRequest', { requestId: delayedApply.requestId });
+    await until(async () => (await text()).includes('После применения конфигурация изменилась'), 'late Apply conflict');
+    assert.doesNotMatch(await text(), /Активная версия проверена/);
+    assert.equal((await api('/api/config/active')).active.hash, second.hash);
+    await click('Назад к плану');
+    await click('Голос и название системы');
+    assert.equal(await js('document.querySelector("dialog [data-path=\\"/system/name\\"]").value'), 'План Альфа');
+    await click('Отмена');
+}
+
 (async () => {
     await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
     const endpoint = `http://127.0.0.1:${mock.address().port}`;
@@ -89,7 +130,19 @@ async function checkViewports(page) {
     socket.onmessage = e => { const m = JSON.parse(e.data); if (m.id) { const p = pending.get(m.id); pending.delete(m.id); if (p) m.error ? p.reject(m.error) : p.resolve(m.result); }
         else if (m.method === 'Runtime.exceptionThrown') exceptions.push(m.params);
         else if (m.method === 'Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog', { accept: true });
-        else if (m.method === 'Fetch.requestPaused') { const { request, requestId } = m.params; requests.push({ url: request.url, method: request.method, body: request.postData }); if (holdPath && request.url.endsWith(holdPath) && request.method !== 'GET') { heldRequest = requestId; return; } if (request.url.endsWith('/api/admin/transcribe')) { if (holdStt) pendingStt = requestId; else send('Fetch.fulfillRequest', {requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:sttResult}); return; } const safe = request.url.startsWith(url + '/') || request.url.startsWith('blob:' + url); if (!safe) external.push(request); send(safe ? 'Fetch.continueRequest' : 'Fetch.failRequest', safe ? { requestId } : { requestId, errorReason: 'BlockedByClient' }); }
+        else if (m.method === 'Fetch.requestPaused') {
+            const { request, requestId } = m.params;
+            if (holdApplyReply && request.method === 'POST' && request.url === url + '/api/setup/apply') {
+                if (m.params.responseStatusCode !== undefined) {
+                    delayedApply = m.params;
+                    holdApplyReply = false;
+                    return;
+                }
+                requests.push({ url: request.url, method: request.method, body: request.postData });
+                send('Fetch.continueRequest', { requestId, interceptResponse: true });
+                return;
+            }
+            requests.push({ url: request.url, method: request.method, body: request.postData }); if (holdPath && request.url.endsWith(holdPath) && request.method !== 'GET') { heldRequest = requestId; return; } if (request.url.endsWith('/api/admin/transcribe')) { if (holdStt) pendingStt = requestId; else send('Fetch.fulfillRequest', {requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:sttResult}); return; } const safe = request.url.startsWith(url + '/') || request.url.startsWith('blob:' + url); if (!safe) external.push(request); send(safe ? 'Fetch.continueRequest' : 'Fetch.failRequest', safe ? { requestId } : { requestId, errorReason: 'BlockedByClient' }); }
     };
     await send('Runtime.enable'); await send('Page.enable'); await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -148,6 +201,12 @@ async function checkViewports(page) {
     assert.equal(requests.filter(r=>r.url.endsWith('/api/setup/message')).length,rejectedMessages,'secret never sent');
     assert.equal(await js('document.querySelector(".setup-screen textarea").getAttribute("aria-invalid")'),'true');
     await screenshot('prompt-not-sent');
+    await fill('Ваша просьба', 'api_key=synthetic-test-value');
+    await reloadPage();
+    await until(() => js('!!document.querySelector(".setup-fields:enabled")'), 'secret reload');
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), '');
+    assert.equal(await js('JSON.stringify(sessionStorage).includes("synthetic-test-value")'), false);
+    assert.equal(requests.filter(r=>r.url.endsWith('/api/setup/message')).length,rejectedMessages);
     const longPrompt = 'Длинное описание: Создай зону Кабинет и лампу в кабинете, которую можно включать и выключать.\n' + 'Лампа имеет только питание, без яркости и других возможностей.\n'.repeat(70) + 'HTTP и MQTT пока не настраивай. Если требуется авторизация, не придумывай логин и пароль. Оставь этот вопрос для меня.';
     assert.ok(Buffer.byteLength(longPrompt) > 1800);
     await ask(longPrompt); await proposal();
@@ -281,6 +340,18 @@ async function checkViewports(page) {
     await click('Точные HTTP-параметры: Контроллер стенда'); await click('Настроить подключение вручную'); await until(() => js('!!document.querySelector("dialog .wizard")'), 'non-power B2 fallback'); await click('Отмена');
     console.log('D: insufficient facts never call Copilot; follow-up accumulates explicit contract');
     await click('Точные HTTP-параметры: Вентилятор');
+    const rawFan = endpoint + ' Включить POST /fan {"on":true}. Выключить POST /fan {"on":false}. Состояние GET /fan, поле on.';
+    await fill('Ваша просьба', rawFan);
+    await select('Способ настройки', 'Описание своими словами');
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), '', 'HTTP text is never an AI prompt');
+    await reloadPage();
+    await until(() => js('!!document.querySelector(".setup-fields:enabled")'), 'restore separate HTTP input');
+    await select('Способ настройки', 'Параметры HTTP');
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), rawFan, 'same device keeps its own text');
+    await select('Способ настройки', 'Описание своими словами');
+    await click('Точные HTTP-параметры: Телевизор');
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), '', 'new target never receives unsent paths');
+    await click('Точные HTTP-параметры: Вентилятор');
     await select('Общее подключение:', 'Создать отдельное подключение для выбранного устройства');
     await ask(endpoint); await ask('POST /fan {"on":true}'); await ask('POST /fan {"on":false}');
     assert.match(await js('document.querySelector(".form-section .facts").innerText'), /POST \/fan/);
@@ -380,6 +451,21 @@ async function checkViewports(page) {
     assert.equal(await js('[...document.querySelectorAll("main .manual-toolbar button")].some(b => !b.disabled)'), false);
     await click('Завершить без применения'); await until(async () => !(await api('/api/setup/status')).active, 'explicit cancel');
     await until(() => js('!document.querySelector(".setup-fields") && [...document.querySelectorAll("main button")].some(b => b.textContent.trim() === "Начать настройку" && !b.matches(":disabled"))'), 'idle after cancellation');
+    const interrupted = await api('/api/setup/status');
+    assert.notDeepEqual(interrupted.configuration, (await api('/api/config')).configuration, 'accepted changes precede the failed request');
+    const requestsBeforeResume = requests.filter(r => r.url.endsWith('/api/setup/message')).length;
+    await reloadPage();
+    await click('Восстановить серверный черновик');
+    await until(() => js('[...document.querySelectorAll("button")].some(b => b.textContent.includes("Исправить запрос") && !b.matches(":disabled"))'), 'interrupted draft can be corrected');
+    assert.equal(await js('!!document.querySelector(".proposal-card")'), false);
+    await click('Исправить запрос');
+    await until(() => js('!!document.querySelector(".setup-fields:enabled button[type=submit]:enabled")'), 'request editable after recovery');
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), 'сломанный запрос');
+    assert.equal(await js('!!document.querySelector(".proposal-card")'), false);
+    assert.deepEqual((await api('/api/setup/status')).configuration, interrupted.configuration);
+    assert.equal(requests.filter(r => r.url.endsWith('/api/setup/message')).length, requestsBeforeResume);
+    await click('Завершить без применения');
+    await until(() => js('!!document.querySelector(".setup-screen .composer button.primary:enabled") && !document.querySelector(".setup-fields")'), 'idle after recovery');
     console.log('Modbus visible TCP/RTU drafts, A/B edits, protocol navigation, Cancel and one explicit CAS Apply');
     // Earlier accepted HTTP edits deliberately survive cancelling Setup. Start
     // this independent Modbus fixture from the stored baseline through the UI.
@@ -419,6 +505,7 @@ async function checkViewports(page) {
     assert.equal(requests.filter(r=>/\/api\/devices\/command$/.test(r.url)).length,0);assert.equal(hardware.length,modbusHttpCalls);assert.equal(tcpBytes,modbusTcpBytes,'Modbus editing/Apply emitted zero bytes to loopback device fixture');assert.equal(tcpConnections,modbusTcpConnections,'Modbus draft/Apply did not open device connection');
     await checkViewports('connections');
     await route('setup'); await checkViewports('setup');
+    await newerRevisionAfterApply();
     assert.equal(hardware.length, 1); assert.equal(requests.filter(r=>/\/api\/admin\/copilot/.test(r.url)).length,0,'connectivity never invokes Copilot or its acceptance'); assert.equal(external.length, 0); assert.equal(exceptions.length, 0);
     fs.writeFileSync(path.join(artifacts, 'results.json'), JSON.stringify({ passed:true, entryReadyMs, cases:['entry-ready','unsent-reload','http-target-change','proposal-edit-cancel','voice-append','manual-language-edit','long-document','source-reload','discard-message','cooperative-cancel','modbus-tcp-rtu-draft','modbus-device-ab','modbus-cancel-cas-apply','A','B','C','D','E-malformed','F','contextual','no-zone','non-home','reload'], hardware, tcpConnections, tcpBytes, connectivityAiCalls:0, external, requests:requests.map(r=>({url:r.url,method:r.method})) }, null, 2));
     console.log('PASS B3 visible AI setup controls; zero hardware before Apply; explicit poll=1 GET; offline');

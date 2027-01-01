@@ -115,6 +115,36 @@ int main(int argc,char** argv){try{
     offlineIdentity={{"revision",offlineSaved.second["revision"]},{"hash",offlineSaved.second["hash"]}};
     offlineModel.available=true;
     check(offlineCall("POST","/api/config/apply",{{"expected",offlineIdentity}}).first==200,"manual Apply available after model recovery");
+    // Start with an unactivated save. The active comparison still projects
+    // the archive against the stored document, not against the older runtime.
+    auto archivedFactory = f;
+    archivedFactory["retired_ids"].push_back("device_legacy");
+    const auto archiveBase = offlineCall("PUT","/api/config",{{"configuration",archivedFactory},{"expected",offlineIdentity}});
+    check(archiveBase.first==200,"saved unactivated factory for archive review");
+    const auto ignoredRemoval = offlineCall("POST","/api/config/diff",{{"configuration",f},{"base","stored"}});
+    check(ignoredRemoval.first==200 && ignoredRemoval.second.at("changes").empty() &&
+          ignoredRemoval.second.at("projected").at("retired_ids")==archivedFactory.at("retired_ids"),
+          "omitting a retired ID cannot create a standalone edit");
+    auto renamedFactory = f;
+    renamedFactory["system"]["name"]="Переименование";
+    const auto mixed = offlineCall("POST","/api/config/diff",{{"configuration",renamedFactory},{"base","stored"}});
+    check(mixed.first==200 && mixed.second.at("changes").size()==1 &&
+          mixed.second.at("changes").at(0).at("entity")=="system" &&
+          mixed.second.at("projected").at("retired_ids")==archivedFactory.at("retired_ids"),
+          "review shows real edits while retaining prior archive");
+    const auto deletion = offlineCall("POST","/api/config/diff",{{"configuration",b},{"base","stored"}});
+    const auto againstActive = offlineCall("POST","/api/config/diff",{{"configuration",b},{"base","active"}});
+    const auto& projected = deletion.second.at("projected");
+    check(againstActive.first==200 && againstActive.second.at("changes").at(0).at("entity")=="retired_ids" &&
+          againstActive.second.at("changes").at(0).at("after")==projected.at("retired_ids"),
+          "active comparison includes stored-only retirements");
+    check(offlineStore.current()->contentHash()==archiveBase.second.at("hash"),"review never saves");
+    const auto deletionSaved = offlineCall("PUT","/api/config",{{"configuration",b},{"expected",{
+        {"revision",archiveBase.second.at("revision")},{"hash",archiveBase.second.at("hash")}}}});
+    check(deletionSaved.first==200 && deletionSaved.second.at("hash")==projected.at("hash") &&
+          deletionSaved.second.at("revision")==projected.at("revision") &&
+          deletionSaved.second.at("configuration").at("retired_ids")==projected.at("retired_ids") &&
+          projected.at("retired_ids").size()==4,"preview predicts the exact committed identity after automatic retirement");
     // A suggestion holds the same lease as commands/Apply and restores before release.
     Model blocked;RuntimeGenerations generations(blocked);generations.apply(catalog(b));blocked.raw=valid;blocked.block=true;
     auto suggestion=std::async(std::launch::async,[&]{return generations.suggest("location","Цех упаковки");});

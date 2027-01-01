@@ -4,7 +4,8 @@ defineProps<{ device: DeviceView }>();
 </script>
 <template>
     <div class="device-availability" :data-availability="device.availability">
-        <span class="evidence" :class="device.availability">
+        <span v-if="device.availabilityReason === 'transport_unreachable'" class="evidence offline">Нет связи. Прочитайте состояние повторно.</span>
+        <span v-else class="evidence" :class="device.availability">
             <i class="dot" :class="{ on: device.availability === 'online', issue: device.availability === 'offline' }"></i>
             {{ device.availability === 'online' ? 'Онлайн' : device.availability === 'offline' ? (device.availabilityReason === 'observation_disconnected' ? 'Нет связи' : 'Нет свежих данных') : 'Доступность неизвестна' }}
         </span>

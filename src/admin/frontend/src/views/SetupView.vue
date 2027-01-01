@@ -165,7 +165,7 @@ const proposalTargets = computed(() => {
                     <p class="hint">После внесения всех правок нажмите «Проверить изменения».</p>
                     <article v-for="(change, i) in pending" :key="i" class="review-change"><h3>{{ change.title }}</h3><p>{{ change.afterText }}</p></article>
                 </section>
-                <section v-if="owned && !proposal && config?.devices.length" class="panel">
+                <section v-if="owned && !proposal && !session?.message_incomplete && config?.devices.length" class="panel">
                     <h2>Подключение по HTTP</h2>
                     <div class="inline-actions">
                         <button v-for="device in config.devices" :key="device.id" :disabled="setupBusy || transitioning" @click="setup.connectDevice(device.id)">Точные HTTP-параметры: {{ device.name }}</button>

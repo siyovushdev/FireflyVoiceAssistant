@@ -186,6 +186,7 @@ void DeviceStateStore::applyObservation(const StateObservation& observation) {
         property.orderSteadyMs = order;
         property.lastObservedValue = value;
         property.lastObservationSteadyMs = arrival;
+        property.observationInterrupted = false;
     }
     found->second.lastObservationAtMs = eventTime;
     found->second.lastObservationSteadyMs = arrival;
@@ -208,6 +209,10 @@ void DeviceStateStore::markUnreachable(const std::string& targetId, std::int64_t
     if (found == devices_.end()) return;
     found->second.connectivity = Connectivity::Unreachable;
     found->second.lastFailureAtMs = atMs;
+    // Keep the value and ordering metadata. Only a valid observation of
+    // this particular field can make it usable for a switch again.
+    for (auto& [_, property] : found->second.properties)
+        if (property.knowledge == StateKnowledge::Confirmed) property.observationInterrupted = true;
 }
 
 void DeviceStateStore::invalidate(const std::string& targetId) {

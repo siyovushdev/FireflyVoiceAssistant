@@ -12,10 +12,11 @@ function harness() {
     const api = async (path, body, method) => {
         state.calls.push({ path, body, method });
         if (path === '/api/setup/status') return { ok: true, active: state.setupActive, status: 'idle' };
-        if (path === '/api/config/validate') return { ok: true, apply_ready: true };
+        if (path === '/api/config/validate') return { ok: true, valid: true, apply_ready: true };
         if (path === '/api/config/diff') {
             const previous = state[body.base]?.configuration;
-            return { ok: true, changes: previous && JSON.stringify(previous) === JSON.stringify(body.configuration) ? [] : [{ entity: 'example' }] };
+            const projected = { revision: state.stored.revision + 1, hash: 'b'.repeat(64), retired_ids: state.projectedArchive ?? body.configuration.retired_ids };
+            return { ok: true, projected, changes: previous && JSON.stringify(previous) === JSON.stringify(body.configuration) ? [] : [{ entity: 'example' }] };
         }
         if (path === '/api/config' && method === 'PUT') {
             assert.equal(body.expected.hash, state.stored.hash);
@@ -103,6 +104,51 @@ test('saved-not-active and lost Save response reconcile with reads; never blind 
         assert.equal(writes(h).filter(x => x.method === 'PUT').length, 1);
         assert.equal(writes(h).filter(x => x.path === '/api/config/apply').length, flag === 'lostSave' ? 0 : 1);
         assert.equal(h.store.canConfirm.value, false);
+    }
+});
+
+test('lost deletion Save matches only the hash calculated before PUT, including automatic retirements', async () => {
+    const h = harness(); h.lostSave = true;
+    const candidate = clone(h.stored.configuration);
+    const removed = candidate.devices.pop().id;
+    h.stored.configuration.retired_ids = ['device_old'];
+    h.projectedArchive = [removed, 'device_old'].sort();
+    await h.store.replaceCandidate(candidate);
+    await h.store.prepare();
+    assert.deepEqual(h.store.review.value.candidate.retired_ids, h.projectedArchive);
+    assert.deepEqual(h.store.changes.value.find(c => c.title.includes('retired_ids')).after, h.projectedArchive);
+    await h.store.confirm();
+    assert.match(h.store.outcome.value, /Версия сохранена, но не активирована/);
+    assert.equal(h.store.base.value.hash, h.stored.hash);
+    assert.equal(h.calls.filter(c => c.path === '/api/config/diff').length, 2, 'no diff against a new base after PUT');
+    assert.equal(writes(h).length, 1);
+    await h.store.prepare();
+    assert.equal(h.store.review.value.mode, 'activate');
+    assert.equal(writes(h).length, 1);
+});
+
+test('delayed setup Apply cannot confirm a later save or activation, even with both reads matching each other', async () => {
+    for (const activated of [false, true]) {
+        const h = harness(), plan = clone(h.stored.configuration);
+        plan.system.name = 'План Альфа';
+        await h.store.replaceCandidate(plan);
+        const original = h.store.base.value;
+        h.setupActive = true;
+        h.store.connectSetup({ owns: () => true, ready: () => true, apply: async () => {
+            const own = { ...original, revision: 2, hash: 'b'.repeat(64), configuration: plan };
+            h.stored = { ...own, revision: 3, hash: 'c'.repeat(64), configuration: clone(plan) };
+            h.stored.configuration.system.name = 'План Бета';
+            h.active = activated ? h.stored : own;
+            return own;
+        } });
+        await h.store.prepare();
+        assert.equal(h.store.canConfirm.value, true);
+        await h.store.confirm();
+        assert.equal(h.store.issues.value[0].code, 'apply_conflict');
+        assert.doesNotMatch(h.store.outcome.value, /Активная версия проверена/);
+        assert.equal(h.store.base.value, original);
+        assert.equal(h.store.candidate.value.system.name, 'План Альфа');
+        assert.equal(writes(h).length, 0);
     }
 });
 

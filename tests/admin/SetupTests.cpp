@@ -274,6 +274,8 @@ int main(int argc,char**argv){int failures=0,checks=0;
  check(model.events==std::vector<std::string>{"runtime_destroy","admin_load","admin_destroy","runtime_load"},"single admin residency per dialogue");
  check(store.lastKnownGood().has_value(),"LKG after apply");
  check(applied.at("configuration").at("revision")==store.current()->configuration().revision,"Apply reply shows committed revision");
+ check(applied.at("revision")==store.current()->configuration().revision && applied.at("hash")==store.current()->contentHash(),
+       "Apply response identifies this transaction's committed configuration");
  {SetupSession completed(store,call);check(completed.handle("status",{}).at("status")=="applied","completed setup is not offered as pending after restart");
  check(rejected([&]{completed.handle("resume",{});}),"completed draft cannot be resumed as uncommitted");}
 

@@ -111,13 +111,14 @@ test('manual final review in owned setup uses setup Apply only; no direct CAS by
     const api = async (path, body) => { calls.push({path,body}); if (path === '/api/setup/status') return {ok:true,active:inSetup,status:'editing'}; if (path === '/api/config/validate') return {ok:true,valid:true,apply_ready:false,runtime_preflight:'unavailable'}; if (path === '/api/config/diff') return {ok:true,changes:[{entity:'system'}]}; throw Error('Forbidden direct mutation '+path); };
     const read = async path => path === '/api/config' ? stored : {ok:true,active};
     const m = createManualStore(api, read, async () => {});
-    m.connectSetup({ owns: () => true, ready: () => true, sync: async c => c, apply: async () => {version++; stored={...stored,revision:2,hash:'new'};active=clone(stored);inSetup=false;} });
+    m.connectSetup({ owns: () => true, ready: () => true, sync: async c => c, apply: async () => {version++; stored={...stored,revision:2,hash:'new',configuration:planned};active=clone(stored);inSetup=false;return stored;} });
     m.base.value = stored;
     const planned = clone(stored.configuration);
     planned.system.name = 'Обновлённое название';
     m.candidate.value = planned;
     await m.prepare(); assert.equal(m.canConfirm.value,true,'setup owns deferred preflight'); await m.confirm();
     assert.equal(version,1); assert.equal(calls.filter(c => ['/api/config','/api/config/apply'].includes(c.path)).length,0);
+    assert.match(m.outcome.value, /Активная версия проверена/); assert.equal(m.base.value.hash,'new');
 });
 
 test('physical coordinator validates before review and Accept, never calls AI; stale facts/version preserve accepted plan', async () => {
@@ -138,7 +139,26 @@ test('physical coordinator validates before review and Accept, never calls AI; s
         return new Response(JSON.stringify(reply),{status:reply.ok?200:422});
     };
     try {
-        await s.startSetup();s.connectDevice('fan');s.sharedChoice.value='separate';
+        await s.startSetup();
+        s.composer.value='Назови комнату Уют';
+        s.connectDevice('fan');
+        assert.equal(s.composer.value,'');
+        const fanText='Включение POST /fan {"on":true}';
+        s.composer.value=fanText;
+        s.lane.value='semantic';
+        assert.equal(s.composer.value,'Назови комнату Уют');
+        assert.equal(s.saveInputForReload(),true);
+        s.composer.value='';
+        s.lane.value='connectivity';s.composer.value='';
+        await s.restoreSession();
+        assert.equal(s.composer.value,'Назови комнату Уют');
+        s.lane.value='connectivity';
+        assert.equal(s.composer.value,fanText);
+        assert.equal(s.saveInputForReload(),true);
+        s.deviceContext.value='pump';
+        await s.restoreSession();
+        assert.equal(s.composer.value,'','stale input must match the restored device');
+        s.connectDevice('fan');s.sharedChoice.value='separate';
         s.composer.value='как обычно';await s.sendMessage();assert.equal(s.proposal.value,null);
         s.composer.value='http://127.0.0.1:8765 Включить POST /fan {"on":true}. Выключить POST /fan {"on":false}.';
         await s.sendMessage();

@@ -31,6 +31,8 @@ struct PropertyKnowledge {
     // Historical observation, independent of a later command prediction.
     std::optional<actions::Scalar> lastObservedValue;
     std::optional<std::int64_t> lastObservationSteadyMs;
+    // Transport recovery alone cannot revalidate a reading from before a failure.
+    bool observationInterrupted = false;
 };
 
 struct DeviceKnowledge {
@@ -62,6 +64,11 @@ inline bool isStale(const PropertyKnowledge& property, std::int64_t steadyNowMs,
                     std::int64_t ttlMs = kDefaultStateTtlMs) {
     if (property.knowledge == StateKnowledge::Unknown || ttlMs <= 0 || !property.freshnessSteadyMs) return false;
     return steadyNowMs - *property.freshnessSteadyMs > ttlMs;
+}
+
+inline bool isStaleForControl(const PropertyKnowledge& property, std::int64_t now) {
+    return (property.knowledge == StateKnowledge::Confirmed && property.observationInterrupted) ||
+        isStale(property, now);
 }
 
 // Device-origin observations only; a command ACK or broker connection cannot

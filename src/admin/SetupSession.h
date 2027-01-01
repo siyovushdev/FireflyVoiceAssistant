@@ -388,6 +388,12 @@ public:
                 persist(); std::rethrow_exception(failure);
             }
             persist();
+            // Keep the committed identity with this response. A later GET may
+            // already describe a different client's successful publication.
+            auto applied = view();
+            applied["revision"] = saved->configuration().revision;
+            applied["hash"] = saved->contentHash();
+            return applied;
         } else throw std::invalid_argument("unknown_setup_route");
         return view();
     }

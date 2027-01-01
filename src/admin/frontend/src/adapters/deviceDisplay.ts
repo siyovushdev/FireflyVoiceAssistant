@@ -15,6 +15,7 @@ export function deviceIcon(name: string) {
 
 export function deviceStatus(device: DeviceView) {
     if (!device.enabled) return 'Устройство отключено в настройках';
+    if (device.availabilityReason === 'transport_unreachable') return 'Нет связи · Проверьте состояние в карточке';
     if (device.availability === 'offline') {
         if (device.availabilityReason === 'observation_disconnected') return 'Нет связи';
         return device.observationAge === null ? 'Нет свежих данных' : 'Данные устарели · ' + formatAge(device.observationAge);

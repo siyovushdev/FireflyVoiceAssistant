@@ -89,9 +89,24 @@ test('server-grounded connection proposal is validated before Review; unmarked p
     }
 });
 test('private credentials stay only in editable composer and never reach session storage, history, or AI',async()=>{
-    for(const text of ['MQTT password=not-a-real-secret','Логин=fictional','Пароль неизвестен', '{"token":"fictional"}']) {
+    for(const text of ['MQTT password=not-a-real-secret','Логин=fictional','Пароль неизвестен', '{"token":"fictional"}',
+        'api_key=synthetic-test-value', 'X-API-Key: fictional', 'Bearer synthetic-test-value', 'Мой токен fictional',
+        'Ключ доступа: fictional', 'API ключ fictional', 'sk-synthetic-test-value']) {
         const ctx=await fixture(()=>{throw Error('Unexpected mutation');});
-        try {setup.composer.value=text;await setup.sendMessage();assert.equal(setup.composer.value,text);assert.match(setup.setupIssues.value[0].message,/credentials_id/);assert.equal(setup.setupIssues.value[0].path,'/text');assert.equal(setup.sendFailed.value,true);assert.match(setup.setupNotice.value,/Запрос не отправлен/);assert.equal(setup.conversation.value.length,0);assert.equal(ctx.calls.some(c=>c.path==='/api/setup/message'),false);assert.equal([...ctx.memory.values()].some(v=>v.includes(text)),false);}finally{ctx.close();}
+        try {
+            setup.composer.value=text;
+            assert.equal(setup.saveInputForReload(), false, text);
+            assert.equal(ctx.memory.has('firefly-v2-setup-input'), false);
+            await setup.sendMessage();
+            assert.equal(setup.composer.value,text);
+            assert.match(setup.setupIssues.value[0].message,/credentials_id/);
+            assert.equal(setup.setupIssues.value[0].path,'/text');
+            assert.equal(setup.sendFailed.value,true);
+            assert.match(setup.setupNotice.value,/Запрос не отправлен/);
+            assert.equal(setup.conversation.value.length,0);
+            assert.equal(ctx.calls.some(c=>c.path==='/api/setup/message'),false);
+            assert.equal([...ctx.memory.values()].some(v=>v.includes(text)),false);
+        } finally {ctx.close();}
     }
 });
 test('client and server share value-free credential instruction cases; assignments still stay private',()=>{
@@ -248,6 +263,53 @@ test('observer leaves a completed session with no stale proposal and an intact l
         assert.equal(setup.setupNotice.value, '');
         assert.equal(manual.candidate.value.system.name, 'Свой план');
         assert.equal(manual.dirty.value, true);
+    } finally { ctx.close(); }
+});
+
+test('a late config response cannot restore an ended observer session', async () => {
+    const ctx = await fixture(() => { throw Error('Unexpected mutation'); });
+    const started = defer(), release = defer(), fetch = globalThis.fetch;
+    try {
+        setupAuth.token = '';
+        ctx.memory.clear();
+        ctx.state = {...ctx.state, version: 3, configuration: candidate()};
+        globalThis.fetch = async (path, options) => {
+            if (path === '/api/config') { started.resolve(); await release.promise; }
+            return fetch(path, options);
+        };
+        const restoring = setup.restoreSession();
+        await started.promise;
+        ctx.state = {...ctx.state, active:false, status:'cancelled_draft_saved'};
+        await setup.refreshSession();
+        release.resolve();
+        await restoring;
+        assert.equal(setup.session.value.active, false);
+        assert.equal(setup.proposal.value, null);
+        assert.equal(setup.setupNotice.value, '');
+    } finally { release.resolve(); ctx.close(); }
+});
+
+test('an interrupted server draft without a local checkpoint needs explicit review after discard', async () => {
+    const ctx = await fixture((path, body, c) => {
+        if (path === '/api/setup/resume') return c.state = {...c.state, active:true, status:'planning_failed', session_id:'new-owner'};
+        assert.equal(path, '/api/setup/discard_message');
+        return c.state = {...c.state, version:4, message_incomplete:false, status:'editing'};
+    });
+    try {
+        ctx.state = {...ctx.state, active:false, version:3, configuration:candidate(), message_incomplete:true};
+        await setup.pollStatus();
+        ctx.memory.clear();
+        await setup.restoreSession();
+        await setup.startSetup(true);
+        assert.equal(setup.proposal.value, null);
+        assert.equal(setup.ready.value, false);
+        await setup.discardMessage();
+        assert.equal(setup.proposal.value.after.devices[0].id, 'lamp');
+        assert.equal(manual.candidate.value.devices.length, 0);
+        assert.equal(setup.ready.value, false);
+        await setup.rejectProposal();
+        assert.equal(ctx.state.configuration.devices.length, 0);
+        assert.equal(ctx.calls.some(c => c.path === '/api/setup/message' || c.path.endsWith('apply')), false);
     } finally { ctx.close(); }
 });
 

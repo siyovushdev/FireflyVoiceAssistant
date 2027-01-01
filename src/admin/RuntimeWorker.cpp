@@ -85,7 +85,7 @@ Json propertyKnowledgeJson(const execution::PropertyKnowledge& property, std::in
     if (property.value) value = actions::scalarJson(*property.value);
     return {{"value", value},
         {"knowledge", execution::DeviceStateStore::knowledgeName(property.knowledge)},
-        {"stale", execution::isStale(property, nowMs)},
+        {"stale", execution::isStaleForControl(property, nowMs)},
         {"updated_at_ms", property.updatedAtMs},
         {"last_observed_value", property.lastObservedValue ? actions::scalarJson(*property.lastObservedValue) : Json(nullptr)},
         {"observation_age_ms", property.lastObservationSteadyMs && *property.lastObservationSteadyMs <= nowMs ? Json(nowMs - *property.lastObservationSteadyMs) : Json(nullptr)},

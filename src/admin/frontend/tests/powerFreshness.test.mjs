@@ -41,6 +41,30 @@ test('power expires between polls, including while another property has fresher 
     assert.equal(powerSwitch(config, view(501)), null);
 });
 
+test('loss of transport blocks a switch until a new power reading, even inside the TTL', () => {
+    for (const protocol of ['http', 'modbus_tcp', 'modbus_rtu']) {
+        const { config, catalog, evidence, power, replies } = fixture(protocol);
+        const view = () => devices(config, catalog, replies['/api/devices/state'])[0];
+        evidence.observation_age_ms = power.observation_age_ms = 25;
+        power.last_observed_value = false;
+        assert.ok(powerSwitch(config, view()));
+        evidence.connectivity = 'unreachable';
+        assert.equal(view().observationMode, 'manual');
+        assert.notEqual(view().availability, 'online');
+        assert.match(deviceStatus(view()), /Нет связи/);
+        assert.match(view().properties[0].lastObserved, /выключено/);
+        assert.equal(confirmedPower(view()), null);
+        assert.equal(powerSwitch(config, view()), null);
+        assert.equal(unknownPower(config, view()), null);
+        evidence.connectivity = 'reachable';
+        power.stale = true;
+        assert.equal(powerSwitch(config, view()), null);
+        power.stale = false;
+        power.value = true;
+        assert.equal(powerSwitch(config, view()).expected_action.action_id, 'action_off');
+    }
+});
+
 test('returning to a tab discards in-flight evidence and waits for a new snapshot', async () => {
     let now = 0;
     const { replies } = fixture();

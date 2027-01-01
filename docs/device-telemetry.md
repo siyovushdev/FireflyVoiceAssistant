@@ -8,6 +8,12 @@ reports GPIO state every 15 seconds, after connection and after commands.
 Periodic reports do not actuate a device. They are non-retained; existing strict
 payload validation, arrival/publication barriers and no-replay rules remain.
 
+After a transport failure the panel keeps the last reported value for history.
+It marks that field stale for control, even if the device later responds with
+a malformed body within the 60-second window. Only a new, valid observation of
+the same field makes it usable again. The server checks the reading and
+reachability before executing a switch based on `expected_power`.
+
 Availability and power are independent. The existing 60-second observation
 freshness policy defines the UI labels:
 

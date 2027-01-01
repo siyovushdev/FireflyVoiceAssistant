@@ -25,6 +25,8 @@ public:
     const std::string& directory() const { return directory_; }
     Catalog current() const;
     Catalog initialize(const Catalog& candidate);
+    // Preview the exact canonical document a CAS save against this base would write.
+    static Catalog previewSave(const Catalog& candidate, const Catalog& previous);
     Catalog save(const Catalog& candidate, const ExpectedRevision& expected);
     // Compensate exactly one failed Save/Apply transaction, under the saved CAS.
     // Only the immutable immediate predecessor may reactivate IDs it contained.

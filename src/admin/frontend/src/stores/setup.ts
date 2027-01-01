@@ -1,7 +1,7 @@
 import { foreground, type OperationKind } from './foreground.js';
 import { computed, ref, shallowRef } from 'vue';
 import { adminRequest, AdminError, issuesOf, type Issue } from '../api/admin.js';
-import { readApi, freezeDeep } from '../api/client.js';
+import { readApi, freezeDeep, decodeResponse } from '../api/client.js';
 import { setupAuth, setupRequest, type Session } from '../api/setup.js';
 import { clone, consumers } from '../adapters/editing.js';
 import { collectFacts, emptyFacts, missingFact, buildConnectivity, verifyConnectivity, targetConnectionIds, verifySemantic, supportsPowerContract, setupChanges } from '../adapters/setup.js';
@@ -16,16 +16,25 @@ const inputKey = 'firefly-v2-setup-input';
 interface Pending { lane: 'semantic' | 'connectivity'; before: ConfigurationDto; after: ConfigurationDto; version: number; source?: 'explicit'; facts?: string; scope?: 'configuration' }
 export const session = shallowRef<Session | null>(null);
 export const messagePending = ref(false), cancelBusy = ref(false), cancelRequested = ref(false);
-export const setupBusy = ref(false), setupIssues = ref<Issue[]>([]), composer = ref(''), setupNotice = ref('');
+export const setupBusy = ref(false), setupIssues = ref<Issue[]>([]), setupNotice = ref('');
 export const sendFailed = ref(false);
 export const zoneContext = ref(''), lane = ref<'semantic' | 'connectivity'>('semantic');
+// A mode switch must never turn HTTP parameters into an AI request or vice versa.
+const requestText = ref(''), httpText = ref('');
+export const composer = computed({
+    get: () => lane.value === 'connectivity' ? httpText.value : requestText.value,
+    set: (text: string) => {
+        if (lane.value === 'connectivity') httpText.value = text;
+        else requestText.value = text;
+    },
+});
 const selectedDevice = ref('');
 export const deviceContext = computed({
     get: () => selectedDevice.value,
     set: (device: string) => {
         if (selectedDevice.value === device || proposal.value) return;
+        httpText.value = '';
         if (lane.value === 'connectivity' && selectedDevice.value) {
-            composer.value = '';
             setupNotice.value = 'Устройство изменено. Укажите его параметры HTTP заново.';
         }
         selectedDevice.value = device;
@@ -86,25 +95,33 @@ function persist() {
 // Save only the final editor value on navigation. Keystrokes and credentials
 // must never be written into the owner checkpoint or the conversation history.
 export function saveInputForReload(): boolean {
-    const text = composer.value;
+    const text = requestText.value === sourceText.value ? '' : requestText.value;
+    const http = owned.value ? httpText.value : '';
     try {
         sessionStorage.removeItem(inputKey);
-        if (!text || proposal.value || text === sourceText.value) return true;
-        if (containsPrivateCredentials(text)) return false;
+        if (!text && !http) return true;
+        const safeText = containsPrivateCredentials(text) ? '' : text;
+        const safeHttp = containsPrivateCredentials(http) ? '' : http;
         if (owned.value) persist();
-        sessionStorage.setItem(inputKey, text);
-        return true;
-    } catch { return !text; }
+        if (safeText || safeHttp) sessionStorage.setItem(inputKey, JSON.stringify({
+            text: safeText, http: safeHttp, device: selectedDevice.value,
+        }));
+        return safeText === text && safeHttp === http;
+    } catch { return !text && !http; }
 }
-function restoreInput() {
+function restoreInput(ownerDevice?: string) {
     try {
-        const text = sessionStorage.getItem(inputKey);
+        const saved = sessionStorage.getItem(inputKey);
         sessionStorage.removeItem(inputKey);
-        if (!composer.value && text && !containsPrivateCredentials(text)) composer.value = text;
+        if (!saved) return;
+        const { text, http, device } = JSON.parse(saved);
+        if (!requestText.value && typeof text === 'string' && !containsPrivateCredentials(text)) requestText.value = text;
+        if (ownerDevice !== undefined && ownerDevice === device && typeof http === 'string' && !containsPrivateCredentials(http))
+            httpText.value = http;
     } catch { /* Storage is optional before entering Setup. */ }
 }
 function clearSubmittedText() {
-    if (composer.value === sourceText.value) composer.value = '';
+    if (requestText.value === sourceText.value) requestText.value = '';
     sourceText.value = ''; retryText.value = '';
 }
 function receive(value: Session) {
@@ -117,11 +134,17 @@ function receive(value: Session) {
     session.value = value; manual.setup.value = value;
     if (!value.active && setupAuth.token) {
         setupAuth.token = ''; sessionStorage.removeItem(storageKey);
+        lane.value = 'semantic'; httpText.value = '';
         // Losing session ownership (for example after a development restart)
         // invalidates authority, not the user's safe retry text in this tab.
         const safeSource = containsPrivateCredentials(sourceText.value) ? '' : sourceText.value;
         const safeRetry = containsPrivateCredentials(retryText.value) ? '' : retryText.value;
-        if (safeSource || safeRetry) sessionStorage.setItem(storageKey, JSON.stringify({ sourceText: safeSource, retryText: safeRetry }));
+        // Keep only an already accepted pre-message plan. The old token and
+        // any unconfirmed proposal must not survive the end of ownership.
+        const checkpoint = value.message_incomplete && JSON.stringify(accepted.value) === JSON.stringify(value.configuration)
+            ? accepted.value : null;
+        if (safeSource || safeRetry || checkpoint) sessionStorage.setItem(storageKey,
+            JSON.stringify({ sourceText: safeSource, retryText: safeRetry, accepted: checkpoint, version: value.version }));
         initialPlanPending.value = false; cancelRequested.value = false;
     }
 }
@@ -178,27 +201,32 @@ export async function refreshSession(fast = false) {
 export async function restoreSession(foregroundRequest = false) {
     await setupRun(async () => {
         setupNotice.value = '';
-        restoreInput();
         let saved: { token?: string; initialPlanPending?: boolean; accepted?: ConfigurationDto; proposal?: Pending; retryText?: string; sourceText?: string; version?: number; facts?: ReturnType<typeof emptyFacts>; device?: string; zone?: string; lane?: 'semantic' | 'connectivity'; shared?: string } = {};
         try { saved = JSON.parse(sessionStorage.getItem(storageKey) ?? '{}'); } catch { /* No authority inferred from invalid storage. */ }
         const value = await setupRequest('status'); receive(value);
+        restoreInput(value.active && saved.token && saved.version === value.version ? saved.device : undefined);
         if (!value.active) {
             // A service restart invalidates the owner token, not the safe text
             // retained in this browser tab. Restore input without claiming the
             // session or submitting anything.
             retryText.value = saved.retryText && !containsPrivateCredentials(saved.retryText) ? saved.retryText : '';
             sourceText.value = saved.sourceText && !containsPrivateCredentials(saved.sourceText) ? saved.sourceText : '';
-            if (!composer.value) composer.value = sourceText.value || retryText.value;
+            if (!requestText.value) requestText.value = sourceText.value || retryText.value;
+            accepted.value = value.message_incomplete && saved.version === value.version && saved.accepted &&
+                JSON.stringify(saved.accepted) === JSON.stringify(value.configuration) ? saved.accepted : null;
             return;
         }
         // Selection changes are rejected by the server while a Setup session
         // is active. Only trust labels read after observing that session.
         await refreshLabels(true);
         if (!saved.token) {
-            setupAuth.token = '';
-            setupNotice.value = 'Настройка открыта другим браузером. Доступен только просмотр.';
             const base = await readApi('/api/config');
-            if (value.configuration && !value.message_incomplete && value.status === 'editing') proposal.value = { lane: 'semantic', before: base.configuration, after: value.configuration, version: value.version!, scope: value.proposal_scope };
+            // A visibility refresh may have ended the observed session while
+            // the configuration was in flight. Never restore an older snapshot.
+            const current = session.value;
+            if (!current?.active || setupAuth.token) return;
+            setupNotice.value = 'Настройка открыта другим браузером. Доступен только просмотр.';
+            if (current.configuration && !current.message_incomplete && current.status === 'editing') proposal.value = { lane: 'semantic', before: base.configuration, after: current.configuration, version: current.version!, scope: current.proposal_scope };
             return;
         }
         setupAuth.token = saved.token;
@@ -217,7 +245,7 @@ export async function restoreSession(foregroundRequest = false) {
         initialPlanPending.value = saved.initialPlanPending ?? false;
         accepted.value = saved.accepted ?? base.configuration; manual.candidate.value = accepted.value;
         retryText.value = saved.retryText && !containsPrivateCredentials(saved.retryText) ? saved.retryText : ''; sourceText.value = saved.sourceText && !containsPrivateCredentials(saved.sourceText) ? saved.sourceText : '';
-        if (!composer.value && sourceText.value) composer.value = sourceText.value;
+        if (!requestText.value && sourceText.value) requestText.value = sourceText.value;
         if (!conversation.value.length && sourceText.value) addConversation('Вы', sourceText.value);
         selectedDevice.value = saved.device ?? ''; zoneContext.value = saved.zone ?? ''; lane.value = saved.lane ?? 'semantic';
         facts.value = saved.facts ?? emptyFacts(); sharedChoice.value = saved.shared ?? ''; probeResult.value = '';
@@ -257,12 +285,15 @@ export async function startSetup(resume = false) {
         cancelRequested.value = false;
         if (!resume || !value.message_incomplete) { sourceText.value = ''; retryText.value = ''; }
         conversation.value = [];
-        lane.value = 'semantic'; facts.value = emptyFacts(); sharedChoice.value = ''; probeResult.value = '';
-        accepted.value = manual.dirty.value && manual.candidate.value ? manual.candidate.value : base.configuration;
+        lane.value = 'semantic'; httpText.value = ''; facts.value = emptyFacts(); sharedChoice.value = ''; probeResult.value = '';
+        const checkpoint = resume && value.message_incomplete && JSON.stringify(value.configuration) === JSON.stringify(accepted.value)
+            ? accepted.value : null;
+        accepted.value = manual.dirty.value && manual.candidate.value ? manual.candidate.value : checkpoint ?? base.configuration;
         manual.base.value = base;
         proposal.value = null; initialPlanPending.value = !resume && JSON.stringify(accepted.value) !== JSON.stringify(value.configuration);
-        if (resume && value.configuration && JSON.stringify(value.configuration) !== JSON.stringify(accepted.value)) proposal.value = { lane: 'semantic', before: accepted.value, after: value.configuration, version: value.version!, scope: value.proposal_scope };
-        accepted.value = proposal.value || initialPlanPending.value ? accepted.value : session.value!.configuration!; manual.candidate.value = accepted.value; persist(); setupNotice.value = '';
+        if (resume && !value.message_incomplete && value.configuration && JSON.stringify(value.configuration) !== JSON.stringify(accepted.value))
+            proposal.value = { lane: 'semantic', before: accepted.value, after: value.configuration, version: value.version!, scope: value.proposal_scope };
+        manual.candidate.value = accepted.value; persist(); setupNotice.value = '';
         await refreshLabels(true);
         await finishInitialPlan();
     }, 'setup');
@@ -298,18 +329,22 @@ export async function discardMessage() {
         await guardVersion();
         const value = await setupRequest('discard_message', { version: session.value?.version });
         receive(value);
-        if (value.message_incomplete || JSON.stringify(value.configuration) !== JSON.stringify(accepted.value)) throw Error('Исходный план не подтверждён. Перечитайте серверный черновик.');
+        if (value.message_incomplete || !value.configuration || !accepted.value) throw Error('Исходный план не подтверждён. Перечитайте серверный черновик.');
         proposal.value = null; manual.review.value = null;
         composer.value = sourceText.value || retryText.value || composer.value;
         // A legacy retry may contain prefixed context; do not add it a second time.
         if (!sourceText.value) { zoneContext.value = ''; deviceContext.value = ''; }
-        retryText.value = ''; persist();
-        setupNotice.value = 'Незавершённый запрос отменён, принятый план сохранён. Исправьте текст и отправьте заново.';
+        retryText.value = ''; sourceText.value = '';
+        if (JSON.stringify(value.configuration) !== JSON.stringify(accepted.value)) {
+            proposal.value = { lane: 'semantic', before: accepted.value, after: value.configuration, version: value.version! };
+            setupNotice.value = 'Незавершённый запрос отменён. Проверьте восстановленный план перед продолжением.';
+        } else setupNotice.value = 'Незавершённый запрос отменён, принятый план сохранён. Исправьте текст и отправьте заново.';
+        persist();
     }, 'reject');
 }
 export function context(zone = '', device = '') { if (!proposal.value) { zoneContext.value = zone; deviceContext.value = device; } }
 export function connectDevice(id: string) {
-    if (proposal.value) return;
+    if (proposal.value || session.value?.message_incomplete) return;
     deviceContext.value = id; facts.value = emptyFacts(); sharedChoice.value = ''; probeResult.value = '';
     lane.value = 'connectivity';
     if (owned.value) persist();
@@ -327,9 +362,11 @@ export async function sendMessage(retry = false) {
         // equality; never silently retry a different/incomplete document.
         const text = retry ? retryText.value || composer.value : composer.value;
         if (!text.trim()) throw Error('Введите просьбу.');
-        if (containsPrivateCredentials(text)) throw new AdminError([{ code: 'admin_private_credentials', path: '/text', message: 'Возможно, в тексте указаны данные доступа. Задайте их отдельно в настройках доступа; здесь используйте credentials_id. Текст не отправлен AI и не сохранён для повтора.' }]);
         if (session.value?.message_incomplete && !retry) throw Error('Незавершённую просьбу нужно повторить полностью через «Повторить просьбу» либо отменить настройку.');
         const input = lane.value === 'semantic' && !retry ? contextualInput(text) : text;
+        if (containsPrivateCredentials(input)) throw new AdminError([{ code: 'admin_private_credentials', path: '/text', message: 'Возможно, в тексте указаны данные доступа. Задайте их отдельно в настройках доступа. Здесь используйте credentials_id. Текст не отправлен ИИ и не сохранён для повтора.' }]);
+        if (retry && JSON.stringify(session.value?.configuration) !== JSON.stringify(accepted.value))
+            throw Error('Сначала нажмите «Исправить запрос» и проверьте восстановленный план.');
         const size = measurePrompt(input, limits.value);
         if (size.exceeds) throw Error(`Запрос слишком длинный: ${size.codepoints} символов, ${size.bytes} байт. Допустимо ${limits.value.message_codepoints} символов и ${limits.value.message_bytes} байт. Текст сохранён — сократите его или отправьте несколькими просьбами.`);
         await guardVersion(); manual.review.value = null;
@@ -460,11 +497,14 @@ manual.connectSetup({
     apply: async () => {
         if (!ready.value) throw Error('Неподтверждённое предложение блокирует Apply.');
         await guardVersion();
-        try { receive(await setupRequest('apply', { version: session.value?.version })); }
-        finally { receive(await setupRequest('status')); manual.setup.value = session.value; }
-        if (session.value?.status !== 'applied') throw Error('Применение не подтверждено; проверьте статус восстановления.');
+        let applied: Session;
+        try { applied = await setupRequest('apply', { version: session.value?.version }); }
+        catch (error) { receive(await setupRequest('status')); throw error; }
+        receive(applied);
+        if (applied.status !== 'applied') throw Error('Применение не подтверждено. Проверьте статус восстановления.');
         setupAuth.token = ''; sessionStorage.removeItem(storageKey); accepted.value = null;
-        setupNotice.value = 'Эта часть уже применена. Для дальнейшей настройки начните новую сессию.';
+        setupNotice.value = 'Настройка завершена. Для дальнейшей настройки начните новую сессию.';
         addConversation('Firefly', setupNotice.value);
+        return decodeResponse('/api/config', applied);
     }
 });

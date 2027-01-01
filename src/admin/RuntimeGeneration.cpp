@@ -603,12 +603,12 @@ GenerationResult RuntimeGenerations::Request::process(std::string_view input, ex
             const auto device = store.device(guard->expectedAction.targetId());
             const auto now = store.steadyNowMs();
             bool matches = false;
-            if (device && !device->observationDisconnected) {
+            if (device && !device->observationDisconnected && device->connectivity == execution::Connectivity::Reachable) {
                 const auto it = device->properties.find("power");
                 if (it != device->properties.end()) {
                     const auto& power = it->second;
                     matches = power.knowledge == execution::StateKnowledge::Confirmed &&
-                        power.freshnessSteadyMs && *power.freshnessSteadyMs <= now && !execution::isStale(power, now) &&
+                        power.freshnessSteadyMs && *power.freshnessSteadyMs <= now && !execution::isStaleForControl(power, now) &&
                         power.value && *power.value == actions::Scalar(*guard->expectedPower);
                 }
             }
