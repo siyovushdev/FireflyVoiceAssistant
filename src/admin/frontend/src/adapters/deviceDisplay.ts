@@ -13,12 +13,25 @@ export function deviceIcon(name: string) {
     return 'device';
 }
 
+// A failed read can leave a recent historical sample and a reachable endpoint.
+// Use the same warning on tiles, in the device filter and in both summaries.
+export function telemetryIssue(device: DeviceView) {
+    if (!device.enabled) return '';
+    if (device.availabilityReason === 'transport_unreachable' || device.availabilityReason === 'observation_disconnected')
+        return 'Нет связи';
+    const primary = device.properties.find(p => p.id === 'power') ?? device.properties[0];
+    return device.availability === 'offline' || primary?.stale ? 'Данные устарели' : '';
+}
+
 export function deviceStatus(device: DeviceView) {
     if (!device.enabled) return 'Устройство отключено в настройках';
-    if (device.availabilityReason === 'transport_unreachable') return 'Нет связи · Проверьте состояние в карточке';
-    if (device.availability === 'offline') {
-        if (device.availabilityReason === 'observation_disconnected') return 'Нет связи';
-        return device.observationAge === null ? 'Нет свежих данных' : 'Данные устарели · ' + formatAge(device.observationAge);
+    const issue = telemetryIssue(device);
+    if (issue) {
+        if (device.availabilityReason === 'transport_unreachable' && device.observationMode === 'manual')
+            return issue + ' · Проверьте состояние в карточке';
+        if (device.availabilityReason === 'telemetry_timeout' && device.observationAge !== null)
+            return issue + ' · ' + formatAge(device.observationAge);
+        return issue;
     }
     const power = confirmedPower(device);
     if (power !== null) return (power ? 'Включено' : 'Выключено') + ' · Подтверждено';
@@ -28,7 +41,6 @@ export function deviceStatus(device: DeviceView) {
         if (device.observationMode === 'manual') return 'Команда принята · Проверьте состояние в карточке';
         return 'Команда принята · Нет подтверждения';
     }
-    if (property?.stale) return 'Данные устарели';
     if (property?.tone === 'confirmed') return `${property.name} · ${property.value}`;
     if (!device.connectionNames.length) return 'Подключение не настроено';
     return property?.unobserved || device.observation ? 'Состояние неизвестно' : 'Нет обратной связи';

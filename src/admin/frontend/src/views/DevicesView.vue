@@ -6,7 +6,7 @@ import { manual } from '../stores/manual.js';
 import { system } from '../stores/system.js';
 import { isFavorite } from '../stores/favorites.js';
 import { confirmedPower } from '../adapters/commands.js';
-import { changedDevices } from '../adapters/deviceDisplay.js';
+import { changedDevices, telemetryIssue } from '../adapters/deviceDisplay.js';
 import { zones as zonesFor } from '../adapters/catalog.js';
 import DeviceCard from '../components/DeviceCard.vue';
 import RoomFilter from '../components/RoomFilter.vue';
@@ -29,7 +29,7 @@ const filtered = computed(() => devices.value.filter(device => {
     if (!(device.name + ' ' + device.location).toLocaleLowerCase('ru').includes(query.value)) return false;
     if (status.value === 'favorite') return isFavorite(device.id);
     if (status.value === 'on') return confirmedPower(device) === true;
-    if (status.value === 'offline') return device.availability === 'offline';
+    if (status.value === 'offline') return !!telemetryIssue(device);
     return status.value !== 'changed';
 }));
 const draft = computed(() => manual.dirty.value ? manual.candidate.value : null);

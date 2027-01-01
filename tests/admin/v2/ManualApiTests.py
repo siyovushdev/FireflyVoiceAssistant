@@ -145,21 +145,21 @@ class ManualApiTests(ManualApiFixture):
         self.assertEqual([m for m, _ in self.equipment.requests], ['GET', 'POST'])
         self.assertEqual([item['source'] for item in self.api('/api/executions')[1]['executions']], ['admin-device'])
 
-    def test_switch_needs_a_new_read_after_transport_loss(self):
-        def read(mode, expected_status):
-            self.equipment.mode = mode
-            status, reply = self.api('/api/devices/poll', {'target_id': 'device_fan', 'expected_hash': self.active['hash']})
-            self.assertEqual(status, expected_status, reply)
-            return next(d for d in self.api('/api/devices/state')[1]['devices'] if d['targetId'] == 'device_fan')
+    def read_fan(self, mode, expected_status):
+        self.equipment.mode = mode
+        status, reply = self.api('/api/devices/poll', {'target_id': 'device_fan', 'expected_hash': self.active['hash']})
+        self.assertEqual(status, expected_status, reply)
+        return next(d for d in self.api('/api/devices/state')[1]['devices'] if d['targetId'] == 'device_fan')
 
-        before = read('', 200)['properties']['power']
+    def test_switch_needs_a_new_read_after_transport_loss(self):
+        before = self.read_fan('', 200)['properties']['power']
         self.assertIs(before['value'], False)
         self.assertFalse(before['stale'])
         self.equipment.power = True
         # A transport failure invalidates the earlier reading. Even a reply from
         # the device cannot restore it if the body contains no usable state.
         for mode, connectivity in [('close', 'unreachable'), ('timeout', 'unreachable'), ('malformed', 'reachable')]:
-            device = read(mode, 422)
+            device = self.read_fan(mode, 422)
             self.assertEqual(device['connectivity'], connectivity)
             power = device['properties']['power']
             self.assertEqual(power['observed_at_ms'], before['observed_at_ms'])
@@ -170,7 +170,7 @@ class ManualApiTests(ManualApiFixture):
             self.assertEqual(reply['errors'][0]['code'], 'stale_power')
             self.assertIsNone(reply['execution'])
 
-        after = read('', 200)['properties']['power']
+        after = self.read_fan('', 200)['properties']['power']
         self.assertIs(after['value'], True)
         self.assertFalse(after['stale'])
         status, reply = self.command(text='выключи вентилятор в цехе', expected_power=True,
@@ -179,6 +179,29 @@ class ManualApiTests(ManualApiFixture):
         self.assertIs(self.equipment.power, False)
         self.assertEqual([m for m, _ in self.equipment.requests], ['GET'] * 5 + ['POST'])
         self.assertEqual(len(self.api('/api/executions')[1]['executions']), 1)
+
+    def test_switch_needs_a_new_read_after_a_bad_reply_from_a_reachable_device(self):
+        for mode in ('http_error', 'malformed', 'wrong_type'):
+            with self.subTest(mode=mode):
+                self.equipment.power = False
+                before = self.read_fan('', 200)['properties']['power']
+                self.assertFalse(before['stale'])
+                self.equipment.power = True
+                device = self.read_fan(mode, 422)
+                self.assertEqual(device['connectivity'], 'reachable')
+                failed = device['properties']['power']
+                self.assertTrue(failed['stale'])
+                self.assertEqual(failed['observed_at_ms'], before['observed_at_ms'])
+                self.assertIs(failed['last_observed_value'], False)
+                status, reply = self.command(expected_power=False)
+                self.assertEqual(status, 422, reply)
+                self.assertEqual(reply['errors'][0]['code'], 'stale_power')
+                self.assertIsNone(reply['execution'])
+                fresh = self.read_fan('', 200)['properties']['power']
+                self.assertFalse(fresh['stale'])
+                self.assertIs(fresh['value'], True)
+        self.assertEqual([m for m, _ in self.equipment.requests], ['GET'] * 9)
+        self.assertEqual(self.api('/api/executions')[1]['executions'], [])
 
     def test_setup_ownership_and_command_block(self):
         status, session = self.api('/api/setup/start', {})

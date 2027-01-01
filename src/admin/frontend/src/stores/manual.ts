@@ -214,9 +214,13 @@ export function createManualStore(api = adminRequest, read = readApi, refresh = 
                         base.value = saved; candidate.value = saved.configuration;
                     }
                     const active = (await read('/api/config/active')).active;
-                    if (saved && equalIdentity(stored, saved) && equalIdentity(active, saved)) outcome.value = 'Активная версия подтверждена после повторного чтения.';
-                    else if (saved && equalIdentity(stored, saved)) outcome.value = 'Версия сохранена, но не активирована.';
+                    const verified = saved && equalIdentity(stored, saved);
+                    if (verified && equalIdentity(active, saved)) outcome.value = 'Активная версия подтверждена после повторного чтения.';
+                    else if (verified) outcome.value = 'Версия сохранена, но не активирована.';
                     if (!equalIdentity(active, stored)) outcome.value += ' Сохранённая и активная версии различаются.';
+                    // A readback can settle a missing response. Explicit failures
+                    // (including rejected Apply) still belong in the issue list.
+                    if (verified && error instanceof AdminError && error.uncertain) return;
                 } catch { outcome.value += ' Проверить состояние не удалось. Повторите только чтение статуса.'; }
                 throw error;
             } finally { review.value = null; version.value++; stage('refresh'); await refresh(); }

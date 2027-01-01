@@ -289,6 +289,73 @@ test('a late config response cannot restore an ended observer session', async ()
     } finally { release.resolve(); ctx.close(); }
 });
 
+test('a later status wins over the initial observer read even when the version is unchanged', async () => {
+    const ctx = await fixture(() => { throw Error('Unexpected mutation'); });
+    const captured = defer(), release = defer(), fetch = globalThis.fetch;
+    try {
+        setupAuth.token = '';
+        ctx.memory.clear();
+        setup.session.value = null;
+        const local = clone(base); local.system.name = 'Свой план';
+        manual.candidate.value = local;
+        ctx.state = {...ctx.state, version: 3, configuration: candidate()};
+        globalThis.fetch = async (path, options) => {
+            const response = await fetch(path, options);
+            if (path === '/api/setup/status') {
+                globalThis.fetch = fetch;
+                captured.resolve();
+                await release.promise;
+            }
+            return response;
+        };
+        const restoring = setup.restoreSession();
+        await captured.promise;
+        ctx.state = {...ctx.state, active:false, status:'cancelled_draft_saved'};
+        await setup.refreshSession();
+        release.resolve();
+        await restoring;
+        assert.equal(setup.session.value.active, false);
+        assert.equal(manual.setup.value.active, false);
+        assert.equal(setup.proposal.value, null);
+        assert.equal(setup.setupNotice.value, '');
+        assert.equal(manual.candidate.value.system.name, 'Свой план');
+        assert.equal(manual.dirty.value, true);
+    } finally { release.resolve(); ctx.close(); }
+});
+
+test('discard after resume retains edits typed before correction, including across reload', async () => {
+    const ctx = await fixture((path, body, c) => {
+        if (path === '/api/setup/message') {
+            c.state = {...c.state, status:'planning_failed', message_incomplete:true, version:1};
+            return {ok:false, errors:[{code:'setup_failed',path:'',message:'invalid_ai_response'}]};
+        }
+        if (path === '/api/setup/resume') return c.state = {...c.state, active:true, session_id:'resumed'};
+        assert.equal(path, '/api/setup/discard_message');
+        return c.state = {...c.state, status:'editing', message_incomplete:false, version:2};
+    });
+    try {
+        setup.composer.value = 'Старая просьба';
+        await setup.sendMessage();
+        ctx.state = {...ctx.state, active:false};
+        await setup.pollStatus();
+        setup.composer.value = '';
+        await setup.restoreSession();
+        await setup.startSetup(true);
+        assert.equal(setup.composer.value, 'Старая просьба');
+        setup.composer.value = 'Моя правка';
+        assert.equal(setup.saveInputForReload(), true);
+        setup.composer.value = '';
+        await setup.restoreSession();
+        assert.equal(setup.composer.value, 'Моя правка');
+        await setup.discardMessage();
+        assert.equal(setup.composer.value, 'Моя правка');
+        assert.equal(setup.ready.value, true);
+        assert.deepEqual(manual.candidate.value, base);
+        assert.equal(ctx.calls.filter(c=>c.path==='/api/setup/message').length,1);
+        assert.equal(ctx.calls.some(c=>c.path.endsWith('apply')), false);
+    } finally { ctx.close(); }
+});
+
 test('an interrupted server draft without a local checkpoint needs explicit review after discard', async () => {
     const ctx = await fixture((path, body, c) => {
         if (path === '/api/setup/resume') return c.state = {...c.state, active:true, status:'planning_failed', session_id:'new-owner'};
@@ -337,5 +404,85 @@ test('new unsent editor text survives reload after rejection and before Setup, w
         assert.equal(setup.saveInputForReload(), false);
         assert.equal([...ctx.memory.values()].some(value => value.includes('secret-example')), false);
         assert.equal(ctx.calls.filter(c=>c.path==='/api/setup/message').length,1);
+    } finally { ctx.close(); }
+});
+
+test('ordinary input survives a failed initial status and another reload without sending', async () => {
+    const ctx = await fixture(() => { throw Error('Unexpected mutation'); });
+    const fetch = globalThis.fetch;
+    try {
+        ctx.state = {...ctx.state, active:false};
+        await setup.pollStatus();
+        setup.session.value = null;
+        setup.composer.value = 'Добавь вентилятор в мастерскую';
+        assert.equal(setup.saveInputForReload(), true);
+        setup.composer.value = '';
+        globalThis.fetch = async () => { throw Error('offline'); };
+        await setup.restoreSession();
+        assert.equal(setup.setupIssues.value[0].code, 'network_unknown');
+        assert.equal(setup.composer.value, 'Добавь вентилятор в мастерскую');
+        assert.equal(setup.saveInputForReload(), true);
+        setup.composer.value = '';
+        globalThis.fetch = fetch;
+        await setup.restoreSession();
+        assert.equal(setup.composer.value, 'Добавь вентилятор в мастерскую');
+        assert.equal(ctx.calls.some(c=>c.path==='/api/setup/message'), false);
+    } finally { ctx.close(); }
+});
+
+test('HTTP waits for the owner and matching device even across a failed first status', async () => {
+    const ctx = await fixture(() => { throw Error('Unexpected mutation'); });
+    const fetch = globalThis.fetch;
+    try {
+        setup.composer.value = 'Добавь свет в холле';
+        setup.connectDevice('lamp');
+        setup.composer.value = 'Включение POST /lamp {"on":true}';
+        setup.saveInputForReload();
+        setupAuth.token = '';
+        setup.session.value = null;
+        setup.composer.value = '';
+        setup.lane.value = 'semantic';
+        setup.composer.value = '';
+        globalThis.fetch = async () => { throw Error('offline'); };
+        await setup.restoreSession();
+        assert.equal(setup.composer.value, 'Добавь свет в холле');
+        assert.equal(setup.owned.value, false);
+        setup.saveInputForReload();
+        assert.equal(JSON.parse(ctx.memory.get('firefly-v2-setup-input')).device, 'lamp');
+        setup.composer.value = '';
+        globalThis.fetch = fetch;
+        await setup.restoreSession();
+        assert.equal(setup.owned.value, true);
+        assert.equal(setup.composer.value, 'Включение POST /lamp {"on":true}');
+        setup.lane.value = 'semantic';
+        assert.equal(setup.composer.value, 'Добавь свет в холле');
+        setup.connectDevice('pump');
+        assert.equal(setup.composer.value, '');
+        assert.equal(ctx.calls.some(c=>c.path==='/api/setup/message'), false);
+    } finally { setup.lane.value='semantic'; ctx.close(); }
+});
+
+test('legacy plain input migrates only safe requests, never unscoped HTTP or credentials', async () => {
+    const ctx = await fixture(() => { throw Error('Unexpected mutation'); });
+    try {
+        ctx.state = {...ctx.state, active:false};
+        await setup.pollStatus();
+        for (const [legacy, expected] of [
+            ['Добавь лампу в спальню', 'Добавь лампу в спальню'],
+            ['POST /fan {"on":true}', ''], ['http://127.0.0.1:51885', ''],
+            ['{"text":"GET /old"}', ''],
+            ['api_key=synthetic-test-value', ''], ['{"text":"незавершённый', ''],
+        ]) {
+            setup.composer.value = '';
+            ctx.memory.set('firefly-v2-setup-input', legacy);
+            await setup.restoreSession();
+            assert.equal(setup.composer.value, expected);
+            assert.equal(ctx.memory.has('firefly-v2-setup-input'), false);
+        }
+        ctx.memory.set('firefly-v2-setup-owner', JSON.stringify({lane:'connectivity', device:'fan'}));
+        ctx.memory.set('firefly-v2-setup-input','поле on');
+        await setup.restoreSession();
+        assert.equal(setup.composer.value, '');
+        assert.equal(ctx.calls.some(c=>c.path==='/api/setup/message'), false);
     } finally { ctx.close(); }
 });

@@ -358,6 +358,9 @@ int main(int argc, char** argv) {
             check(!execution::isStaleForControl(property("level"), clockMs), "a new observation restores its own field");
             executor.observe({"lamp_a", {{"power", actions::Scalar(true)}}, ++clockMs, clockMs});
             check(!execution::isStaleForControl(property("power"), clockMs), "a power observation restores switching");
+            executor.production().markReadFailed("lamp_a", clockMs - 1);
+            check(!execution::isStaleForControl(property("power"), clockMs), "a delayed error cannot revoke a newer sample");
+            check(execution::isStaleForControl(property("level"), clockMs), "a failed read revokes the older level");
         }
 
         // --- Stale (deterministic clock, no sleep) ---

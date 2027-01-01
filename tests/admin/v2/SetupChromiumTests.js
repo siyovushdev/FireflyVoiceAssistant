@@ -12,6 +12,7 @@ const log = fs.openSync(path.join(artifacts, 'server.log'), 'w'), failFile = pat
 let server, chrome, socket, output = '', nextId = 0, url, power = false;
 let holdPath = '', heldRequest = null;
 let holdApplyReply = false, delayedApply;
+let failNextSetupStatus = false;
 const pending = new Map(), requests = [], external = [], exceptions = [], hardware = [];
 let tcpConnections = 0, tcpBytes = 0, holdStt = false, pendingStt = null;
 const sttResult = Buffer.from(JSON.stringify({ok:true,text:'Добавь вентилятор в Цех'})).toString('base64');
@@ -132,6 +133,11 @@ async function newerRevisionAfterApply() {
         else if (m.method === 'Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog', { accept: true });
         else if (m.method === 'Fetch.requestPaused') {
             const { request, requestId } = m.params;
+            if (failNextSetupStatus && request.url === url + '/api/setup/status' && request.method === 'GET') {
+                failNextSetupStatus = false;
+                send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
+                return;
+            }
             if (holdApplyReply && request.method === 'POST' && request.url === url + '/api/setup/apply') {
                 if (m.params.responseStatusCode !== undefined) {
                     delayedApply = m.params;
@@ -153,6 +159,19 @@ async function newerRevisionAfterApply() {
     assert.equal((await api('/api/setup/status')).active, false);
     await until(async () => (await text()).includes('Голосовые команды встанут на паузу'), 'warning before ownership');
     await checkViewports('setup-introduction');
+    const unsent = 'Добавь лампу в кабинет секретаря и назови её desk-lamp-test';
+    await fill('Ваша просьба', unsent);
+    failNextSetupStatus = true;
+    await reloadPage();
+    await until(() => !failNextSetupStatus, 'failed initial Setup status');
+    // Let the first page finish its independent dashboard refresh before navigating
+    // again. Otherwise Chrome can cancel requests while CDP is resuming them.
+    await until(() => js('document.querySelector(".page-footer")?.innerText.includes("Последняя попытка")'), 'refresh after failed status');
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), unsent);
+    await reloadPage();
+    await until(() => js('!!document.querySelector(".setup-screen textarea")'), 'reloaded editor after outage');
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), unsent);
+    assert.equal(requests.filter(r => r.url.endsWith('/api/setup/message')).length, 0);
     await fill('Ваша просьба', 'Текст до начала настройки');
     await click('Начать настройку'); await until(async () => (await api('/api/setup/status')).active, 'setup active');
     await until(() => js('!!JSON.parse(sessionStorage.getItem("firefly-v2-setup-owner") || "{}").token'), 'owner persisted before entry finishes');
@@ -201,11 +220,16 @@ async function newerRevisionAfterApply() {
     assert.equal(requests.filter(r=>r.url.endsWith('/api/setup/message')).length,rejectedMessages,'secret never sent');
     assert.equal(await js('document.querySelector(".setup-screen textarea").getAttribute("aria-invalid")'),'true');
     await screenshot('prompt-not-sent');
-    await fill('Ваша просьба', 'api_key=synthetic-test-value');
-    await reloadPage();
-    await until(() => js('!!document.querySelector(".setup-fields:enabled")'), 'secret reload');
-    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), '');
-    assert.equal(await js('JSON.stringify(sessionStorage).includes("synthetic-test-value")'), false);
+    for (const secret of ['api_key=synthetic-test-value', 'Authorization: Basic ZmFrZTpmYWtl',
+        'Token synthetic-test-value', 'http://demo:synthetic@127.0.0.1/relay']) {
+        await fill('Ваша просьба', secret);
+        await click('Отправить');
+        await until(() => js('document.querySelector("[data-testid=setup-send-feedback]")?.textContent.includes("Запрос не отправлен")'), 'recognizable secret refused');
+        await reloadPage();
+        await until(() => js('!!document.querySelector(".setup-fields:enabled")'), 'secret reload');
+        assert.equal(await js('document.querySelector(".setup-screen textarea").value'), '');
+        assert.equal(await js('JSON.stringify(sessionStorage).includes(' + JSON.stringify(secret) + ')'), false);
+    }
     assert.equal(requests.filter(r=>r.url.endsWith('/api/setup/message')).length,rejectedMessages);
     const longPrompt = 'Длинное описание: Создай зону Кабинет и лампу в кабинете, которую можно включать и выключать.\n' + 'Лампа имеет только питание, без яркости и других возможностей.\n'.repeat(70) + 'HTTP и MQTT пока не настраивай. Если требуется авторизация, не придумывай логин и пароль. Оставь этот вопрос для меня.';
     assert.ok(Buffer.byteLength(longPrompt) > 1800);
@@ -458,9 +482,12 @@ async function newerRevisionAfterApply() {
     await click('Восстановить серверный черновик');
     await until(() => js('[...document.querySelectorAll("button")].some(b => b.textContent.includes("Исправить запрос") && !b.matches(":disabled"))'), 'interrupted draft can be corrected');
     assert.equal(await js('!!document.querySelector(".proposal-card")'), false);
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), 'сломанный запрос');
+    await fill('Ваша просьба', 'Правка до нажатия кнопки');
+    await reloadPage();
     await click('Исправить запрос');
     await until(() => js('!!document.querySelector(".setup-fields:enabled button[type=submit]:enabled")'), 'request editable after recovery');
-    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), 'сломанный запрос');
+    assert.equal(await js('document.querySelector(".setup-screen textarea").value'), 'Правка до нажатия кнопки');
     assert.equal(await js('!!document.querySelector(".proposal-card")'), false);
     assert.deepEqual((await api('/api/setup/status')).configuration, interrupted.configuration);
     assert.equal(requests.filter(r => r.url.endsWith('/api/setup/message')).length, requestsBeforeResume);

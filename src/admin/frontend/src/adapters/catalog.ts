@@ -64,7 +64,8 @@ export function devices(config: ConfigurationDto, active: CatalogDto | null, sta
         const evidence = coherent ? state?.devices.find(item => item.targetId === device.id) : undefined;
         const observationAge = evidence?.observation_age_ms == null ? null : evidence.observation_age_ms + elapsed;
         const expired = evidence?.availability === 'online' && (observationAge ?? elapsed) > stateTtlMs;
-        const interrupted = evidence?.availability === 'online' && evidence.connectivity === 'unreachable';
+        const interrupted = evidence?.connectivity === 'unreachable' && evidence.availability_reason !== 'observation_disconnected';
+        const availability = expired ? 'offline' : evidence?.availability ?? 'unknown';
         const actions = config.actions.filter(action => device.action_ids.includes(action.id));
         const usable = actions.filter(action => action.enabled);
         const bindings = config.bindings.filter(binding => binding.target_id === device.id && usable.some(action => action.id === binding.action_id));
@@ -84,8 +85,8 @@ export function devices(config: ConfigurationDto, active: CatalogDto | null, sta
             reachability: evidence?.connectivity === 'reachable' ? 'Последний обмен успешен' : evidence?.connectivity === 'unreachable' ? 'Последняя попытка связи неуспешна' : 'Связь не проверена',
             lastSuccess: evidence?.last_success_at_ms ?? null,
             observationMode: observationMode(config, device.id),
-            availability: expired ? 'offline' : interrupted ? 'unknown' : evidence?.availability ?? 'unknown',
-            availabilityReason: expired ? 'telemetry_timeout' : interrupted ? 'transport_unreachable' : evidence?.availability_reason ?? 'no_observation',
+            availability: interrupted && availability === 'online' ? 'unknown' : availability,
+            availabilityReason: interrupted ? 'transport_unreachable' : expired ? 'telemetry_timeout' : evidence?.availability_reason ?? 'no_observation',
             lastObservation: evidence?.last_observation_at_ms ?? null, observationAge };
     });
 }

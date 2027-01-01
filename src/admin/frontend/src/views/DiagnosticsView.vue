@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import { adminRequest } from '../api/admin.js';
 import { system } from '../stores/system.js';
 import { diagnosticRecords } from '../adapters/commandTrace.js';
+import { telemetryIssue } from '../adapters/deviceDisplay.js';
 import CommandTrace from '../components/CommandTrace.vue';
 import RecentActions from '../components/RecentActions.vue';
 import UiIcon from '../components/UiIcon.vue';
@@ -10,7 +11,7 @@ import UiIcon from '../components/UiIcon.vue';
 const { status, configuration, devices, errors } = system;
 const speechMessage = ref('');
 const records = computed(() => diagnosticRecords(status.value));
-const offline = computed(() => devices.value.filter(d => d.availability === 'offline'));
+const warnings = computed(() => devices.value.filter(telemetryIssue));
 const subsystems = computed(() => {
     const details = status.value?.health?.subsystems;
     const names = { wake: 'Пробуждение', stt: 'Распознавание речи', llm: 'Модель ИИ', hardware_execution: 'Управление устройствами' };
@@ -39,9 +40,9 @@ async function stopSpeech() {
                     {{ part.name }}<span><i class="dot" :class="part.ready ? 'on' : 'issue'"></i> {{ part.label }}</span>
                 </div>
             </template>
-            <div v-if="offline.length" class="notice warning">
+            <div v-if="warnings.length" class="notice warning">
                 Нет свежих данных от
-                <RouterLink v-for="d in offline" :key="d.id" :to="'/devices/' + d.id"> {{ d.name }} · {{ d.location }} </RouterLink>
+                <RouterLink v-for="d in warnings" :key="d.id" :to="'/devices/' + d.id"> {{ d.name }} · {{ d.location }} · {{ telemetryIssue(d) }} </RouterLink>
             </div>
             <RouterLink class="link" to="/states">Данные от устройств <UiIcon name="right" /></RouterLink>
         </section>

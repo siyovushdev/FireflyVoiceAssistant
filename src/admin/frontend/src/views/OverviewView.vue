@@ -7,6 +7,7 @@ import { modelLabels } from '../stores/modelLabels.js';
 import { isFavorite } from '../stores/favorites.js';
 import { formatAge } from '../adapters/catalog.js';
 import { confirmedPower } from '../adapters/commands.js';
+import { telemetryIssue } from '../adapters/deviceDisplay.js';
 import UiIcon from '../components/UiIcon.vue';
 import RoomFilter from '../components/RoomFilter.vue';
 import DeviceCard from '../components/DeviceCard.vue';
@@ -27,7 +28,7 @@ const count = computed(() => {
     const unknown = devices.value.filter(d => confirmedPower(d) === null).length;
     return n + ' ' + unit + (unknown === n ? '' : ' · ' + on + ' включено') + (unknown ? ' · ' + unknown + ' без данных о питании' : '');
 });
-const offline = computed(() => devices.value.filter(d => d.enabled && d.availability === 'offline'));
+const warnings = computed(() => devices.value.filter(telemetryIssue));
 const ready = computed(() => !errors.value['/api/status'] && status.value?.runtime_ready && status.value?.stt_ready &&
     status.value.health?.overall === 'ready' && !status.value.health.stopping && !session.value?.active);
 const speech = computed(() => {
@@ -56,11 +57,11 @@ const speech = computed(() => {
             <svg class="wave" viewBox="0 0 90 44" aria-hidden="true"><path v-for="(h,i) of [8,14,24,13,31,43,22,14,26,34,13,21,10,6]" :key="i" :d="'M'+(3+i*6)+' '+(22-h/2)+'v'+h" :opacity="1-Math.abs(6-i)*.08" /></svg>
             <UiIcon name="right" />
         </RouterLink>
-        <RouterLink v-if="offline.length" class="card attention" :to="offline.length === 1 ? '/devices/' + offline[0].id : '/states'">
+        <RouterLink v-if="warnings.length" class="card attention" :to="warnings.length === 1 ? '/devices/' + warnings[0].id : '/states'">
             <div class="row">
                 <div class="avatar"><UiIcon name="off" /></div>
-                <div><h3>{{ offline.length === 1 ? offline[0].name + (offline[0].availabilityReason === 'observation_disconnected' ? ' · Нет связи' : ' · Данные устарели') : 'Нет свежих данных · ' + offline.length }}</h3>
-                    <small>{{ offline.length === 1 ? offline[0].location + ' · ' + formatAge(offline[0].observationAge) : offline.slice(0, 3).map(d => d.name).join(', ') }}</small>
+                <div><h3>{{ warnings.length === 1 ? warnings[0].name + ' · ' + telemetryIssue(warnings[0]) : 'Нет свежих данных · ' + warnings.length }}</h3>
+                    <small>{{ warnings.length === 1 ? warnings[0].location + ' · ' + formatAge(warnings[0].observationAge) : warnings.slice(0, 3).map(d => d.name).join(', ') }}</small>
                 </div>
             </div><UiIcon name="right" />
         </RouterLink>

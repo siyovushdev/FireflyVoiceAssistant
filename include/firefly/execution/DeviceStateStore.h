@@ -31,7 +31,7 @@ struct PropertyKnowledge {
     // Historical observation, independent of a later command prediction.
     std::optional<actions::Scalar> lastObservedValue;
     std::optional<std::int64_t> lastObservationSteadyMs;
-    // Transport recovery alone cannot revalidate a reading from before a failure.
+    // A reachable endpoint alone cannot revalidate a reading after a failed poll.
     bool observationInterrupted = false;
 };
 
@@ -108,6 +108,8 @@ public:
     void validateObservation(const StateObservation& observation) const;
     void markReachable(const std::string& targetId, std::int64_t atMs);
     void markUnreachable(const std::string& targetId, std::int64_t atMs);
+    // Revoke control based on earlier observations, without changing reachability.
+    void markReadFailed(const std::string& targetId, std::int64_t startedSteadyMs);
     // Fail closed for execution, but retain explicitly historical observations.
     void observationDisconnected(const std::string& targetId);
 

@@ -108,8 +108,17 @@ int main(int argc,char** argv){try{
     const auto offlineCall=[&](const std::string& method,const std::string& path,Json body){const auto r=offlineApi.handle(method,path,body.dump());return std::pair<int,Json>{r.status,Json::parse(r.body)};};
     check(offlineCall("POST","/api/config/validate",{{"configuration",b}}).first==200,"offline manual Validate");
     auto offlineIdentity=Json{{"revision",1},{"hash",offlineStore.current()->contentHash()}};
-    const auto offlineSaved=offlineCall("PUT","/api/config",{{"configuration",b},{"expected",offlineIdentity}});
-    check(offlineSaved.first==200,"offline manual Save");
+    const auto sameDocument = Json::parse(offlineStore.current()->canonicalJson());
+    const auto sameDiff = offlineCall("POST","/api/config/diff",{{"configuration",sameDocument},{"base","stored"}});
+    check(sameDiff.first==200 && sameDiff.second.at("changes").empty() &&
+          offlineStore.current()->contentHash()==offlineIdentity.at("hash"),"unchanged review does not save");
+    const auto offlineSaved=offlineCall("PUT","/api/config",{{"configuration",sameDocument},{"expected",offlineIdentity}});
+    const auto& sameProjection = sameDiff.second.at("projected");
+    check(offlineSaved.first==200 && offlineSaved.second.at("revision")==2 &&
+          sameProjection.at("revision")==offlineSaved.second.at("revision") &&
+          sameProjection.at("hash")==offlineSaved.second.at("hash") &&
+          sameProjection.at("retired_ids")==offlineSaved.second.at("configuration").at("retired_ids"),
+          "an explicit PUT of the identical document commits the projected revision and hash");
     const auto firstDiff=offlineCall("POST","/api/config/diff",{{"configuration",b},{"base","active"}});
     check(firstDiff.first==200 && firstDiff.second["changes"].size()>=11,"initial Apply diff does not require available AI");
     offlineIdentity={{"revision",offlineSaved.second["revision"]},{"hash",offlineSaved.second["hash"]}};
@@ -145,6 +154,18 @@ int main(int argc,char** argv){try{
           deletionSaved.second.at("revision")==projected.at("revision") &&
           deletionSaved.second.at("configuration").at("retired_ids")==projected.at("retired_ids") &&
           projected.at("retired_ids").size()==4,"preview predicts the exact committed identity after automatic retirement");
+    auto stripped = deletionSaved.second.at("configuration");
+    stripped["retired_ids"] = Json::array();
+    const auto strippedDiff = offlineCall("POST","/api/config/diff",{{"configuration",stripped},{"base","stored"}});
+    check(strippedDiff.first==200 && strippedDiff.second.at("changes").empty(),"archive omission alone remains a no-op in review");
+    const auto strippedSaved = offlineCall("PUT","/api/config",{{"configuration",stripped},{"expected",{
+        {"revision",deletionSaved.second.at("revision")},{"hash",deletionSaved.second.at("hash")}}}});
+    const auto& strippedProjection = strippedDiff.second.at("projected");
+    check(strippedSaved.first==200 && strippedSaved.second.at("revision")==strippedProjection.at("revision") &&
+          strippedSaved.second.at("hash")==strippedProjection.at("hash") &&
+          strippedSaved.second.at("configuration").at("retired_ids")==projected.at("retired_ids") &&
+          strippedProjection.at("retired_ids")==projected.at("retired_ids"),
+          "explicit PUT after archive omission matches the projection and keeps retired IDs");
     // A suggestion holds the same lease as commands/Apply and restores before release.
     Model blocked;RuntimeGenerations generations(blocked);generations.apply(catalog(b));blocked.raw=valid;blocked.block=true;
     auto suggestion=std::async(std::launch::async,[&]{return generations.suggest("location","Цех упаковки");});

@@ -83,9 +83,19 @@ HardwareResult BoundDeviceExecutor::poll(const std::string& targetId, std::int64
         const auto now = production_.nowMs();
         if (observation.result.reachability == ReachabilityEvidence::Reachable) production_.markReachable(targetId, now);
         else if (observation.result.reachability == ReachabilityEvidence::Unreachable) production_.markUnreachable(targetId, now);
-        if (!observation.result.success) return observation.result;
+        if (!observation.result.success) {
+            // HTTP/Modbus can answer without providing a usable reading. MQTT
+            // subscriptions have no synchronous poll, so leave their samples alone.
+            if (observation.result.reachability != ReachabilityEvidence::Unreachable &&
+                (binding.executor == config::ExecutorKind::Http || config::isModbus(binding.executor)))
+                production_.markReadFailed(targetId, order);
+            return observation.result;
+        }
         try { production_.applyObservation({targetId, observation.properties, now, order}); }
-        catch (const config::ConfigError&) { return {false, "invalid_observation", {}, observation.result.reachability}; }
+        catch (const config::ConfigError&) {
+            production_.markReadFailed(targetId, order);
+            return {false, "invalid_observation", {}, observation.result.reachability};
+        }
         return observation.result;
     }
     return {false, "observe_missing", {}, ReachabilityEvidence::None};

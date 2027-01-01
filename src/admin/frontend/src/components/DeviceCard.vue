@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import type { DeviceView } from '../adapters/catalog.js';
 import { confirmedPower, powerSwitch, unknownPower } from '../adapters/commands.js';
-import { deviceIcon, deviceStatus } from '../adapters/deviceDisplay.js';
+import { deviceIcon, deviceStatus, telemetryIssue } from '../adapters/deviceDisplay.js';
 import { useDeviceCommand } from '../composables/useDeviceCommand.js';
 import { isFavorite } from '../stores/favorites.js';
 import UiIcon from './UiIcon.vue';
@@ -11,7 +11,7 @@ const props = defineProps<{ device: DeviceView }>();
 const { config, busy, canQuick, error, send } = useDeviceCommand(props.device.id);
 const on = computed(() => confirmedPower(props.device));
 const command = computed(() => config.value && powerSwitch(config.value, props.device));
-const issue = computed(() => !!error.value || props.device.availability === 'offline');
+const issue = computed(() => !!error.value || !!telemetryIssue(props.device));
 const path = computed(() => '/devices/' + props.device.id);
 const canToggle = computed(() => !busy.value && canQuick.value);
 const directions = computed(() => canToggle.value && config.value && unknownPower(config.value, props.device));

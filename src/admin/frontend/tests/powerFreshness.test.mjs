@@ -5,7 +5,7 @@ import { queued } from '../.test-build/api/transport.js';
 import { createSystemStore, system } from '../.test-build/stores/system.js';
 import { devices } from '../.test-build/adapters/catalog.js';
 import { confirmedPower, powerSwitch, unknownPower } from '../.test-build/adapters/commands.js';
-import { deviceStatus } from '../.test-build/adapters/deviceDisplay.js';
+import { deviceStatus, telemetryIssue } from '../.test-build/adapters/deviceDisplay.js';
 import { useDeviceCommand } from '../.test-build/composables/useDeviceCommand.js';
 
 const source = JSON.parse(readFileSync(new URL('../../../../tests/admin/v2/system.json', import.meta.url)));
@@ -48,7 +48,9 @@ test('loss of transport blocks a switch until a new power reading, even inside t
         evidence.observation_age_ms = power.observation_age_ms = 25;
         power.last_observed_value = false;
         assert.ok(powerSwitch(config, view()));
+        assert.equal(telemetryIssue(view()), '');
         evidence.connectivity = 'unreachable';
+        assert.equal(telemetryIssue(view()), 'Нет связи');
         assert.equal(view().observationMode, 'manual');
         assert.notEqual(view().availability, 'online');
         assert.match(deviceStatus(view()), /Нет связи/);
@@ -58,11 +60,31 @@ test('loss of transport blocks a switch until a new power reading, even inside t
         assert.equal(unknownPower(config, view()), null);
         evidence.connectivity = 'reachable';
         power.stale = true;
+        assert.equal(view().availability, 'online', 'recent contact does not prove a valid reading');
+        assert.equal(telemetryIssue(view()), 'Данные устарели');
         assert.equal(powerSwitch(config, view()), null);
         power.stale = false;
+        assert.equal(telemetryIssue(view()), '');
         power.value = true;
         assert.equal(powerSwitch(config, view()).expected_action.action_id, 'action_off');
     }
+});
+
+test('the first failed connection and expired telemetry stay in the shared warning list, unlike an unobserved device', () => {
+    const { config, catalog, evidence, power, replies } = fixture();
+    const warnings = () => devices(config, catalog, replies['/api/devices/state']).filter(telemetryIssue);
+    evidence.availability = evidence.connectivity = power.knowledge = 'unknown';
+    evidence.observation_age_ms = power.observation_age_ms = power.value = null;
+    assert.equal(warnings().length, 0);
+    evidence.connectivity = 'unreachable';
+    assert.deepEqual(warnings().map(d => d.id), [evidence.targetId]);
+    assert.equal(telemetryIssue(warnings()[0]), 'Нет связи');
+    evidence.availability = 'offline';
+    assert.equal(telemetryIssue(warnings()[0]), 'Нет связи');
+    evidence.connectivity = 'reachable';
+    assert.equal(telemetryIssue(warnings()[0]), 'Данные устарели');
+    evidence.availability_reason = 'observation_disconnected';
+    assert.equal(telemetryIssue(warnings()[0]), 'Нет связи');
 });
 
 test('returning to a tab discards in-flight evidence and waits for a new snapshot', async () => {

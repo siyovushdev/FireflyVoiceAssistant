@@ -233,6 +233,7 @@ async function scenario(noZone) {
     // Real GET contradicts the last false prediction/confirmation; do not repair it.
     power = true; await click('Прочитать состояние', '.operational'); await until(async () => (await stateOf()).value === true, 'contradictory GET wins');
     knowledge.push({step:'contradictory GET',state:await stateOf()});
+    assert.equal((await stateOf()).stale, false, 'successful GET restores freshness for control');
     await screenshot(name + '-11-independent-contradiction');
     const failures = [];
     for (const mode of ['malformed','wrong_type','unavailable']) {
@@ -242,7 +243,8 @@ async function scenario(noZone) {
         assert.equal(hardware.length, count + 1); assert.equal(hardware.at(-1).method, 'GET');
         const {observation_age_ms: oldAge, ...original} = before;
         const {observation_age_ms: newAge, ...after} = await stateOf();
-        assert.deepEqual(after, original, mode + ' must preserve all observation evidence');
+        assert.deepEqual(after, { ...original, stale: true },
+            mode + ' must keep the observation and its timestamps but revoke control from it');
         assert.ok(Number.isSafeInteger(oldAge) && oldAge >= 0 && Number.isSafeInteger(newAge) && newAge >= oldAge,
             mode + ' must not reset observation age');
         failures.push({ mode, message:await js('document.querySelector(".operational").innerText') });

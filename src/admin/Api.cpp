@@ -462,10 +462,10 @@ HttpReply Api::handle(std::string_view method, std::string_view path, std::strin
             members(request, {"configuration","base"});
             const auto proposed = config::ConfigLoader::fromJson(request.at("configuration").dump());
             const auto stored = impl_->store.current();
-            // Always project against stored, even when comparing the result to active.
-            // Activating an already saved document does not create another revision.
-            const auto next = proposed->contentHash() == stored->contentHash() ? stored :
-                config::ConfigStore::previewSave(proposed, stored);
+            // A direct PUT creates a revision even for identical content. Only
+            // activation of the stored document uses its existing identity.
+            const bool activateOnly = request.at("base") == "active" && proposed->contentHash() == stored->contentHash();
+            const auto next = activateOnly ? stored : config::ConfigStore::previewSave(proposed, stored);
             Json previous;
             if (request.at("base") == "stored") previous = Json::parse(stored->canonicalJson());
             else if (request.at("base") == "active") {

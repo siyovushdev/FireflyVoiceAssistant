@@ -4,6 +4,15 @@
 
 namespace firefly::execution {
 namespace {
+void interruptReadings(DeviceKnowledge& device, std::optional<std::int64_t> started = {}) {
+    // Preserve values and timestamps. A newer observation supersedes a failed read.
+    for (auto& [_, property] : device.properties) {
+        if (property.knowledge != StateKnowledge::Confirmed) continue;
+        if (started && property.orderSteadyMs && *property.orderSteadyMs > *started) continue;
+        property.observationInterrupted = true;
+    }
+}
+
 SteadyClockMs defaultSteadyClock() {
     return [] {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -209,10 +218,13 @@ void DeviceStateStore::markUnreachable(const std::string& targetId, std::int64_t
     if (found == devices_.end()) return;
     found->second.connectivity = Connectivity::Unreachable;
     found->second.lastFailureAtMs = atMs;
-    // Keep the value and ordering metadata. Only a valid observation of
-    // this particular field can make it usable for a switch again.
-    for (auto& [_, property] : found->second.properties)
-        if (property.knowledge == StateKnowledge::Confirmed) property.observationInterrupted = true;
+    interruptReadings(found->second);
+}
+
+void DeviceStateStore::markReadFailed(const std::string& targetId, std::int64_t startedSteadyMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = devices_.find(targetId);
+    if (found != devices_.end()) interruptReadings(found->second, startedSteadyMs);
 }
 
 void DeviceStateStore::invalidate(const std::string& targetId) {

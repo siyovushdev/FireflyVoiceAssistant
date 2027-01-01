@@ -8,11 +8,18 @@ reports GPIO state every 15 seconds, after connection and after commands.
 Periodic reports do not actuate a device. They are non-retained; existing strict
 payload validation, arrival/publication barriers and no-replay rules remain.
 
-After a transport failure the panel keeps the last reported value for history.
-It marks that field stale for control, even if the device later responds with
-a malformed body within the 60-second window. Only a new, valid observation of
-the same field makes it usable again. The server checks the reading and
-reachability before executing a switch based on `expected_power`.
+After a transport failure or failed HTTP/Modbus read, the panel keeps the last
+reported value and time for history. A reachable endpoint may return HTTP 500,
+malformed JSON or an invalid field type. Each failure marks earlier confirmed
+readings stale for control, even within the 60-second window. Only a new, valid
+observation of the same field makes it usable again. The server checks the
+reading and reachability before executing a switch based on `expected_power`.
+
+The overview, diagnostics and «Нет свежих данных» filter use the same warning
+as the device tile. They distinguish loss of transport («Нет связи») from a
+stale primary reading («Данные устарели»). An HTTP error can prove reachability
+while leaving the previous reading unusable. The detail view still allows
+«Прочитать состояние» on HTTP and Modbus devices.
 
 Availability and power are independent. The existing 60-second observation
 freshness policy defines the UI labels:

@@ -70,8 +70,14 @@ int main(int argc,char** argv) {
         std::ifstream credentialFile(std::string(argv[1])+"/tests/admin/setup-credential-cases.json");
         const auto credentialCases=Json::parse(credentialFile);
         for(const auto& item:credentialCases) {
-            check(rejects([&]{validateSetupDocumentInput(item.at("text").get<std::string>());})==item.at("blocked").get<bool>(),"shared value-free credential instruction and secret rejection");
+            const auto& text = item.at("text").get_ref<const std::string&>();
+            check(rejects([&]{ validateSetupDocumentInput(text); }) == item.at("blocked").get<bool>(),
+                  "shared setup credential policy");
+            if (item.at("blocked").get<bool>())
+                check(rejects([&]{ validateCloudInput(text); }), "credentials rejected before cloud inference");
         }
+        validateCloudInput("Добавь лампу в кабинет секретаря");
+        validateCloudInput("Включи desk-lamp-test");
         check(rejects([&]{decodeSetupDocument("```json\n{}\n```",empty,input);}),"malformed response rejected");
 
         Json mqtt={{"ops",Json::array({Json::array({"location","Кухня"}),Json::array({"power_device","Кухня","Свет"}),

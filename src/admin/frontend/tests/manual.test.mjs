@@ -33,11 +33,16 @@ function harness() {
         if (path === '/api/config/apply') {
             assert.equal(body.expected.hash, state.stored.hash);
             if (state.failApply) throw new AdminError([{ code: 'apply_failed', path: '', message: 'fixture failure' }]);
-            state.active = clone(state.stored); return { ok: true };
+            state.active = clone(state.stored);
+            if (state.lostApply) throw new AdminError([{ code: 'network_unknown', path: '', message: 'lost reply' }], true);
+            return { ok: true };
         }
         throw Error('Unexpected endpoint ' + path);
     };
-    const read = async path => path === '/api/config' ? state.stored : { ok: true, active: state.active };
+    const read = async path => {
+        if (state.failedReadback && state.stored.revision === 2) throw Error('Read failed');
+        return path === '/api/config' ? state.stored : { ok: true, active: state.active };
+    };
     state.store = createManualStore(api, read, async () => {});
     return state;
 }
@@ -103,7 +108,20 @@ test('saved-not-active and lost Save response reconcile with reads; never blind 
         assert.equal(h.active.revision, 1); assert.equal(h.stored.revision, 2);
         assert.equal(writes(h).filter(x => x.method === 'PUT').length, 1);
         assert.equal(writes(h).filter(x => x.path === '/api/config/apply').length, flag === 'lostSave' ? 0 : 1);
+        assert.deepEqual(h.store.issues.value.map(issue => issue.code), flag === 'lostSave' ? [] : ['apply_failed']);
         assert.equal(h.store.canConfirm.value, false);
+    }
+});
+
+test('only a verified write resolves a lost reply, without retrying Save or Apply', async () => {
+    for (const failedReadback of [false, true]) {
+        const h = harness(); h.lostApply = true; h.failedReadback = failedReadback;
+        await h.store.begin('system'); h.store.task.value.buffer.system.name = 'Цех';
+        await h.store.stage(); await h.store.prepare(); await h.store.confirm();
+        assert.deepEqual(writes(h).map(c => c.path), ['/api/config', '/api/config/apply']);
+        assert.equal(h.stored.hash, h.active.hash);
+        assert.match(h.store.outcome.value, failedReadback ? /Проверить состояние не удалось/ : /Активная версия подтверждена/);
+        assert.deepEqual(h.store.issues.value.map(issue => issue.code), failedReadback ? ['network_unknown'] : []);
     }
 });
 
@@ -119,12 +137,17 @@ test('lost deletion Save matches only the hash calculated before PUT, including 
     assert.deepEqual(h.store.changes.value.find(c => c.title.includes('retired_ids')).after, h.projectedArchive);
     await h.store.confirm();
     assert.match(h.store.outcome.value, /Версия сохранена, но не активирована/);
+    assert.deepEqual(h.store.issues.value, []);
     assert.equal(h.store.base.value.hash, h.stored.hash);
     assert.equal(h.calls.filter(c => c.path === '/api/config/diff').length, 2, 'no diff against a new base after PUT');
     assert.equal(writes(h).length, 1);
     await h.store.prepare();
     assert.equal(h.store.review.value.mode, 'activate');
     assert.equal(writes(h).length, 1);
+    await h.store.confirm();
+    assert.deepEqual(writes(h).map(c => c.path), ['/api/config', '/api/config/apply']);
+    assert.equal(h.active.hash, h.stored.hash);
+    assert.deepEqual(h.store.issues.value, []);
 });
 
 test('delayed setup Apply cannot confirm a later save or activation, even with both reads matching each other', async () => {
@@ -470,6 +493,8 @@ test('another tab wins before or during PUT, including a lost reply, without cla
         }
         await h.store.confirm();
         assert.match(h.store.outcome.value, mode === 'unknown' ? /не подтверждены/ : /не сохранены/);
+        if (mode === 'unknown') assert.equal(h.store.issues.value[0].code, 'network_unknown');
+        if (mode === 'during') assert.equal(h.store.issues.value[0].code, 'revision_conflict');
         assert.equal(h.store.candidate.value.system.name, 'План Альфа');
         assert.equal(h.store.base.value.revision, 1);
         assert.equal(writes(h).length, mode === 'before' ? 0 : 1);

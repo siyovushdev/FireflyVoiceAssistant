@@ -240,10 +240,9 @@ std::string RuntimeWorker::handle(std::string_view bytes) {
             if(request.contains("context_location"))fields.insert("context_location");
             members(request,fields);
             const auto input = request.at("text").get<std::string>();
-            validateSetupDocumentInput(input);
             const bool cloud = model_.cloudSetup();
             // Includes the staged transport planner and the short rename path.
-            if (cloud) validateCloudInput(input);
+            validateSetupDocumentInput(input, cloud);
             const auto catalog = config::ConfigLoader::fromJson(request.at("configuration").dump());
             const auto normalized=detail::lowercase(input);
             const auto words=detail::words(normalized);

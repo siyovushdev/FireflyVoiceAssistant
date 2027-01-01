@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { formatAge, type DeviceView } from '../adapters/catalog.js';
-defineProps<{ device: DeviceView }>();
+import { telemetryIssue } from '../adapters/deviceDisplay.js';
+import { computed } from 'vue';
+const props = defineProps<{ device: DeviceView }>();
+const issue = computed(() => telemetryIssue(props.device));
 </script>
 <template>
     <div class="device-availability" :data-availability="device.availability">
-        <span v-if="device.availabilityReason === 'transport_unreachable'" class="evidence offline">Нет связи. Прочитайте состояние повторно.</span>
-        <span v-else class="evidence" :class="device.availability">
-            <i class="dot" :class="{ on: device.availability === 'online', issue: device.availability === 'offline' }"></i>
-            {{ device.availability === 'online' ? 'Онлайн' : device.availability === 'offline' ? (device.availabilityReason === 'observation_disconnected' ? 'Нет связи' : 'Нет свежих данных') : 'Доступность неизвестна' }}
+        <span class="evidence" :class="issue ? 'offline' : device.availability">
+            <i class="dot" :class="{ on: !issue && device.availability === 'online', issue: !!issue }"></i>
+            {{ issue || (device.availability === 'online' ? 'Онлайн' : 'Доступность неизвестна') }}
         </span>
         <small v-if="device.observationAge !== null">Данные получены {{ formatAge(device.observationAge) }}</small>
-        <small v-if="device.availability === 'offline'">
-            {{ device.availabilityReason === 'observation_disconnected' ? 'Проверьте подключение устройства и связь с брокером MQTT.' : 'Показания устарели. Питание может оставаться включённым.' }}
-        </small>
+        <small v-if="issue && device.observationMode === 'manual'">Прочитайте состояние повторно.</small>
+        <small v-else-if="device.availabilityReason === 'observation_disconnected'">Проверьте подключение устройства и связь с брокером MQTT.</small>
+        <small v-else-if="device.availability === 'offline'">Питание может оставаться включённым.</small>
     </div>
 </template>
 <style scoped>

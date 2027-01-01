@@ -12,7 +12,20 @@ let holdPath = '', heldRequest = null;
 let dropSaveReply = false, droppedStatus;
 const pending = new Map(), requests = [], external = [], exceptions = [], hardware = [];
 let tcpConnections = 0, prompts = 0;
-const mock = http.createServer((req, res) => { let body = ''; req.on('data', b => body += b); req.on('end', () => { hardware.push({ method: req.method, url: req.url, body }); if (req.method === 'POST') power = JSON.parse(body).on; const response = JSON.stringify({ on: power }); res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(response) }); res.end(response); }); });
+let readMode = 'ok';
+const mock = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', b => body += b);
+    req.on('end', () => {
+        hardware.push({ method: req.method, url: req.url, body });
+        if (req.method === 'POST') power = JSON.parse(body).on;
+        if (req.method === 'GET' && readMode === 'eof') return req.socket.end();
+        const response = JSON.stringify({ on: power });
+        res.writeHead(req.method === 'GET' && readMode === 'error' ? 500 : 200,
+            { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(response) });
+        res.end(response);
+    });
+});
 mock.on('connection', () => tcpConnections++);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check, label, ms = 25000) { const end = Date.now() + ms; while (Date.now() < end) { if (await check()) return; await delay(80); } throw Error('Timeout: ' + label); }
@@ -102,6 +115,8 @@ async function removedZoneAndLostSave() {
     dropSaveReply = true;
     await click('Подтвердить применение');
     await until(async () => (await text()).includes('Версия сохранена, но не активирована'), 'identify lost successful Save');
+    await until(() => js('!!document.querySelector("dialog[open] button:enabled") && !document.querySelector("[data-testid=foreground-progress]")'), 'lost Save verification finished');
+    assert.doesNotMatch(await text(), /Результат операции неизвестен/);
     assert.equal(droppedStatus, 200);
     const after = await api('/api/config');
     assert.equal(after.revision, stored.revision + 1);
@@ -114,7 +129,45 @@ async function removedZoneAndLostSave() {
     assert.equal(requests.filter(r => r.method === 'PUT').length, writes + 1);
     assert.equal(requests.filter(r => r.url.endsWith('/api/config/apply')).length, applies);
     assert.equal((await api('/api/config/active')).active.hash, initial.hash);
+    await click('Подтвердить применение');
+    await until(async () => (await text()).includes('Изменения применены. Активная версия проверена.'), 'explicit activation after lost Save');
+    assert.equal(requests.filter(r => r.method === 'PUT').length, writes + 1);
+    assert.equal(requests.filter(r => r.url.endsWith('/api/config/apply')).length, applies + 1);
+    assert.equal((await api('/api/config/active')).active.hash, after.hash);
     await click('Назад к плану');
+}
+
+async function failedReadingWarnings() {
+    const fan = 'Вентилятор цеха';
+    const before = hardware.length;
+    const read = async mode => {
+        readMode = mode;
+        const count = hardware.length;
+        await click('Прочитать состояние', '.operational');
+        await until(() => hardware.length > count && js('!!document.querySelector(".operational[aria-busy=false]")'), 'finished read ' + mode);
+        assert.equal(hardware.at(-1).method, 'GET');
+    };
+    await route('devices');
+    await click(fan);
+    await read('ok');
+    for (const [mode, warning] of [['error', 'Данные устарели'], ['eof', 'Нет связи']]) {
+        await read(mode);
+        await route('overview');
+        await until(() => js('document.querySelector(".card.attention")?.innerText.includes(' + JSON.stringify(warning) + ')'), 'summary ' + mode);
+        await js('location.hash = "#/devices?state=offline"');
+        await until(() => js('document.querySelector(".device-card.issue")?.innerText.includes("Вентилятор цеха")'), 'filter shows ' + mode);
+        assert.match(await text(), new RegExp(warning));
+        assert.equal(await js('!!document.querySelector(".device-card.issue .switch:enabled")'), false);
+        await js('location.hash = "#/diagnostics"');
+        await until(() => js('document.querySelector(".notice.warning")?.innerText.includes("Вентилятор цеха")'), 'diagnostics ' + mode);
+        await route('devices');
+        await click(fan);
+        await read('ok');
+        await route('overview');
+        await until(() => js('!!document.querySelector(".device-card .switch:enabled")'), 'switch recovered after ' + mode);
+        await click(fan);
+    }
+    assert.deepEqual(hardware.slice(before).map(r => r.method), ['GET', 'GET', 'GET', 'GET', 'GET']);
 }
 
 (async () => {
@@ -370,7 +423,9 @@ async function removedZoneAndLostSave() {
     assert.equal((await api('/api/config')).revision, saved.revision, 'activation never saves a duplicate revision');
     assert.equal(requests.filter(r => r.method === 'PUT' || r.url.endsWith('/api/config/apply')).length, writesBefore + 3);
     await removedZoneAndLostSave();
-    assert.equal(hardware.length, 5); assert.deepEqual(external, []); assert.deepEqual(exceptions, []);
+    assert.equal(hardware.length, 5);
+    await failedReadingWarnings();
+    assert.deepEqual(external, []); assert.deepEqual(exceptions, []);
     fs.writeFileSync(path.join(artifacts, 'acceptance.json'), JSON.stringify({ passed: true, requests, hardware, tcpConnections, url }, null, 2));
     console.log('PASS B2 visible manual controls, task/review/CAS lifecycle, shared consumers, exact hardware counts, partial Apply, offline and responsive UI');
 })().catch(async error => { console.error(error); if (socket) { try { console.error((await text()).slice(-12000)); await screenshot('failure'); } catch {} } process.exitCode = 1; }).finally(async () => {
