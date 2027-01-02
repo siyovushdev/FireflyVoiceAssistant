@@ -83,6 +83,29 @@ for path in ('status', 'setup/status'):
         sys.exit('Finish AI Setup before restarting.')
 PY
 changed=false
+# Keep the already installed Light profile on the same revision as the
+# executable. Model files and the private ARM64 environment stay external.
+light="$bin/share/firefly/light9h"
+if [[ -d "$light" ]]; then
+    [[ $(realpath "$light") == "$light" ]] || exit 1
+    cmake --install build --prefix "$PWD/stage" --component light9h
+    candidate="$PWD/stage/share/firefly/light9h"
+    cmp -s "$candidate/requirements.txt" "$light/requirements.txt" || {
+        echo "Check the 9H Light Python environment before updating." >&2
+        exit 1
+    }
+    # The worker verifies every artifact and runs a CPU warm-up before ready.
+    ready=$(PYTHONPATH="$light/deps/site" timeout 45 /usr/bin/python3 -s -B -u \
+        "$candidate/worker.py" --model-dir "$light/model" </dev/null)
+    [[ $ready == '{"ready":true}' ]] || exit 1
+    for name in light_model.py light_rules.py worker.py; do
+        if ! cmp -s "$candidate/$name" "$light/$name"; then
+            sudo -n install -m644 "$candidate/$name" "$light/.$name.new"
+            sudo -n mv -T "$light/.$name.new" "$light/$name"
+            changed=true
+        fi
+    done
+fi
 # The confirmed detector passes --retry to its local Python worker. Refresh
 # that worker before replacing the executable, without changing model weights.
 wake="$bin/share/firefly/wake"
