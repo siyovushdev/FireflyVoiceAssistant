@@ -1,5 +1,8 @@
 #include "firefly/admin/RuntimeGeneration.h"
+#include "firefly/LightWorker.h"
 #include "firefly/SafetyGate.h"
+#include "firefly/InputPolicy.h"
+#include "firefly/admin/LightCatalog.h"
 #include "firefly/llm/PowerIntent.h"
 #include "firefly/RkllmEngine.h"
 #include "firefly/admin/AdminRequestPolicy.h"
@@ -176,7 +179,7 @@ RuntimeGeneration::RuntimeGeneration(config::Catalog catalog, std::uint64_t gene
     // Do not accept configuration whose policy the current pipeline ignores.
     for (const auto& effective : domain.snapshot()->effectiveActions())
         if (!effective.permitted)
-            throw config::ConfigError("unsupported_runtime_policy", "/safety", "This runtime requires enabled devices/actions and no deny restrictions. Deterministic SafetyGate remains mandatory.");
+            throw config::ConfigError("unsupported_runtime_policy", "/safety", "This runtime requires enabled devices/actions and no deny restrictions.");
     for (const auto& definition : domain.snapshot()->configuration().actions)
         if (!definition.enabled)
             throw config::ConfigError("unsupported_runtime_policy", "/actions", "Disabled action definitions are not supported by this runtime.");
@@ -190,6 +193,49 @@ std::shared_ptr<const RuntimeGeneration> RuntimeGenerations::current() const {
 namespace {
 // Keep the next local command's system prompt resident after admission,
 // Setup and read-only questions. Catalog changes create a new generation.
+std::string lightRequest(LightWorker& worker, const RuntimeGeneration& generation, std::string_view input) {
+    // No action labels, credentials, addresses, or prior requests in the worker.
+    return worker.request(R"({"text":)" + Json(input).dump() + R"(,"index":)" + lightIndex(generation.domain) + "}");
+}
+
+CommandResult lightCommand(LightWorker& worker, const RuntimeGeneration& generation, std::string_view input) {
+    CommandResult result;
+    result.action = actions::Unsupported{};
+    if (!validInput(input)) {
+        result.languageRoute = "INPUT_REJECTED";
+        result.error = "Invalid command text";
+        return result;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    result.path = CommandPath::Light;
+    result.languageRoute = "9H_LIGHT";
+    result.llmTimings.task = "9h_light";
+    try {
+        result.grounding = generation.domain.resolve(input, false);
+        result.llmTimings.invoked = true;
+        const auto raw = lightRequest(worker, generation, input);
+        const auto reply = parseMessage(raw, true);
+        result.reason = reply.at("why").get<std::string>();
+        if (result.reason == "inference") throw std::runtime_error("9H Light inference failed");
+        if (auto action = lightAction(generation.domain, input, raw)) {
+            result.candidate = result.safeCandidate = result.action = *action;
+            result.decodeStatus = llm::DecodeStatus::Action;
+        } else {
+            result.decodeStatus = llm::DecodeStatus::Unsupported;
+            if (reply.at("action") == "ask") result.grounding.ambiguous = true;
+            if (result.reason == "allow" || result.reason == "rechecked") {
+                result.reason = "catalog_mismatch";
+                result.domainRejected = true;
+            }
+        }
+    } catch (const std::exception&) {
+        result.action = actions::Unsupported{};
+        result.error = "9H Light unavailable or invalid response";
+    }
+    result.latencyMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - start).count();
+    return result;
+}
+
 std::string idlePrompt(const RuntimeGeneration& generation, const ContextModel& model) {
     if (model.aiFirst() && !model.cloudCommands() && !generation.powerCatalog.options.empty())
         return powerPlanPrompt(generation, false);
@@ -446,7 +492,7 @@ std::optional<CommandResult> RuntimeGenerations::previewLocalPower(std::string_v
     // A speculative request must neither queue behind Setup/Apply nor leave this
     // device. Check the backend again under the same lock as profile changes.
     std::unique_lock<std::timed_mutex> lock(operation_, std::try_to_lock);
-    if (!lock || stopping_ || setupBlocked() || !model_.aiFirst() || model_.cloudCommands() || !model_.ready())
+    if (!lock || stopping_ || setupBlocked() || model_.lightWorker() || !model_.aiFirst() || model_.cloudCommands() || !model_.ready())
         return {};
     const auto active = current();
     if (!active || active->id != generation) return {};
@@ -480,6 +526,17 @@ std::string RuntimeGenerations::Request::classifyOperationalQuestion(std::string
     processed_ = true;
     if (owner_.stopping_ || owner_.setupBlocked() || !owner_.model_.ready()) {
         owner_.ready_ = !owner_.setupBlocked() && owner_.model_.ready(); return "null";
+    }
+    if (auto* worker = owner_.model_.lightWorker()) {
+        if (!validInput(original)) return "null";
+        if (timings) { timings->task = "9h_light_status"; timings->invoked = true; }
+        try {
+            const auto response = parseMessage(lightRequest(*worker, *generation_, original));
+            return response.at("action") == "status" ? "[1]" : "null";
+        } catch (const std::exception&) {
+            owner_.ready_ = !owner_.setupBlocked() && owner_.model_.ready();
+            return "null";
+        }
     }
     const std::string prompt = "Классифицируй цель вопроса в поле text. НЕ отвечай на сам вопрос. Не нужно знать состояние устройства. "
         "Выбери ответ из schema.choices. [1] запрос состояния или доступности устройства. [2] список включённых устройств. "
@@ -575,8 +632,13 @@ GenerationResult RuntimeGenerations::Request::process(std::string_view input, ex
     CommandEngine engine(bound, generation->parser, generation->domain, [&](std::string_view raw) { return bound.decode(raw); }, generation->languageIndex.get());
     const bool aiFirst = !guard && owner_.model_.aiFirst();
     GenerationResult result{generation, {}, std::nullopt, {}};
-    auto relative = guard ? std::nullopt : relativeBrightness(*generation, input, aiFirst ? &owner_.model_ : nullptr);
-    if (relative) {
+    // Manual buttons retain their deterministic command guard. Natural speech
+    // and text in Light mode never fall back to a parser, Qwen or cloud.
+    if (auto* worker = owner_.model_.lightWorker(); worker && !guard) {
+        result.command = lightCommand(*worker, *generation, input);
+        if (result.command.reason == "ask")
+            result.clarification = "Повтори команду целиком и назови комнату.";
+    } else if (auto relative = guard ? std::nullopt : relativeBrightness(*generation, input, aiFirst ? &owner_.model_ : nullptr)) {
         result.command = std::move(*relative);
         if (result.command.languageRoute == "BRIGHTNESS_REQUIRED") result.clarification = result.command.reason;
     } else if (!aiFirst || !powerPlan(owner_.model_, input, result, powerPreview_)) {

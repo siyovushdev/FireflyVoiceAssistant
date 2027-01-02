@@ -1,0 +1,7 @@
+# Linux aarch64, Python 3.10
+numpy==2.2.6
+onnxruntime==1.23.2
+tokenizers==0.22.2
+pymorphy3==2.0.6
+pymorphy3-dicts-ru==2.4.417150.4580142
+dawg2-python==0.9.0

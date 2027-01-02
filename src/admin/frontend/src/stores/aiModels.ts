@@ -61,6 +61,7 @@ interface Settings {
     setup: string;
     ai_first: boolean;
     local_label: string;
+    local_commands_label?: string;
     profiles: Profile[];
 }
 type Change =
@@ -82,6 +83,8 @@ const messages: Record<string, string> = {
 function readSettings(data: Settings): Settings {
     if (!Number.isSafeInteger(data.version) || data.version < 0 || typeof data.enabled !== 'boolean'
         || (data.ai_first !== undefined && typeof data.ai_first !== 'boolean')
+        || (data.local_commands_label !== undefined
+            && (typeof data.local_commands_label !== 'string' || !data.local_commands_label.trim()))
         || typeof data.local_label !== 'string' || !data.local_label || !Array.isArray(data.profiles)) throw Error();
     const ids = new Set(['local']);
     const profiles = data.profiles.map(({ id, provider, model }) => {
@@ -92,7 +95,14 @@ function readSettings(data: Settings): Settings {
     });
     if (!ids.has(data.commands) || !ids.has(data.setup)) throw Error();
     return { enabled: data.enabled, local_label: data.local_label, version: data.version,
+        local_commands_label: data.local_commands_label,
         commands: data.commands, setup: data.setup, ai_first: data.ai_first ?? false, profiles };
+}
+
+export function modelLabel(settings: Settings, role: 'commands' | 'setup', id = settings[role]) {
+    const profile = settings.profiles.find(p => p.id === id);
+    if (profile) return providers[profile.provider].name + ' · ' + profile.model;
+    return role === 'commands' && settings.local_commands_label ? settings.local_commands_label : settings.local_label;
 }
 
 export async function fetchSettings() {
@@ -107,6 +117,7 @@ export function createAiModels() {
         a.commands === b.commands && a.setup === b.setup && a.ai_first === b.ai_first;
     const dirty = computed(() => !!saved.value && !sameChoice(choice, saved.value));
     const cloud = computed(() => choice.commands !== 'local' || choice.setup !== 'local');
+    const lightCommands = computed(() => choice.commands === 'local' && !!saved.value?.local_commands_label);
     const gateways = computed(() => [...new Set((saved.value?.profiles ?? [])
         .filter(p => (p.id === choice.commands || p.id === choice.setup) && providers[p.provider].gateway)
         .map(p => providers[p.provider].name))]);
@@ -151,7 +162,7 @@ export function createAiModels() {
     }
     const save = () => dirty.value && (!cloud.value || consent.value)
         ? request({ action: 'save', ...choice, consent: cloud.value }) : false;
-    return { saved, choice, consent, dirty, cloud, gateways, pending, stale, success, error,
+    return { saved, choice, consent, dirty, cloud, lightCommands, gateways, pending, stale, success, error,
         load: () => request(), save, select,
         add: (provider: Provider, model: string, key: string) => request({ action: 'add', provider, model, api_key: key }),
         test: (id: string) => request({ action: 'test', id }),

@@ -2,6 +2,7 @@
 #include "firefly/admin/NetworkPolicy.h"
 #include "firefly/admin/RuntimeWorker.h"
 #include "RuntimeModel.h"
+#include "LightModel.h"
 #ifdef FIREFLY_ENABLE_CLOUD
 #include "SelectableModel.h"
 #endif
@@ -49,7 +50,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     try {
-        std::string storePath, initial, bind = "127.0.0.1", modelPath, adminModel, stt, vad;
+        std::string storePath, initial, bind = "127.0.0.1", modelPath, adminModel, lightDir, stt, vad;
         std::string device = "plughw:CARD=Array,DEV=0", ttsDirectory, wakeFocusSocket;
         firefly::voice::WakeConfig wakeConfig;
         wakeConfig.afterBeepOnly = true;
@@ -67,7 +68,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             const std::string flag(argv[i]);
             if (flag == "--help") {
-                std::cout << "firefly-demo --store DIR --model FILE [--admin-model FILE] [--init-config FILE]\n"
+                std::cout << "firefly-demo --store DIR (--light-dir DIR | --model FILE [--admin-model FILE]) [--init-config FILE]\n"
                     "  [--admin-bind 127.0.0.1] [--admin-port 8080]\n"
 #ifdef FIREFLY_ENABLE_CLOUD
                     "  [--ai-models-dir PRIVATE_DIR] (outside --store, owned by this user, mode 0700)\n"
@@ -96,6 +97,11 @@ int main(int argc, char** argv) {
             else if (flag == "--init-config") initial = value;
             else if (flag == "--admin-bind") bind = value;
             else if (flag == "--model") modelPath = value;
+            else if (flag == "--light-dir") {
+                if (!lightDir.empty() || !std::filesystem::path(value).is_absolute())
+                    throw std::invalid_argument("Expected one absolute --light-dir");
+                lightDir = value;
+            }
             else if (flag == "--admin-model") {
                 if (value.empty()) throw std::invalid_argument("Invalid admin model path");
                 adminModel = value;
@@ -164,6 +170,8 @@ int main(int argc, char** argv) {
         firefly::admin::validateAdminBind(bind);
         // A bad Admin model must not load, and must not take down the listener.
         // enterSetup repeats the size check and requires the SHA256 before inference.
+        if (!lightDir.empty() && (!modelPath.empty() || !adminModel.empty()))
+            throw std::invalid_argument("--light-dir cannot be combined with RKLLM models");
         if (!adminModel.empty()) {
             try { firefly::admin::RuntimeModel::checkAdminModelFile(adminModel); }
             catch (const std::exception& error) {
@@ -186,7 +194,7 @@ int main(int argc, char** argv) {
 #ifndef FIREFLY_WITH_VOICE
         if (voice || !stt.empty()) throw std::invalid_argument("Build with FIREFLY_BUILD_VOICE=ON for STT/voice");
 #else
-        if (voice && (stt.empty() || vad.empty() || modelPath.empty()))
+        if (voice && (stt.empty() || vad.empty() || (modelPath.empty() && lightDir.empty())))
             throw std::invalid_argument("Voice requires model, STT and VAD paths");
 #endif
         std::cerr << "STARTUP process started\n";
@@ -200,14 +208,16 @@ int main(int argc, char** argv) {
 #else
         auto resources = std::make_shared<firefly::SetupResources>();
 #endif
-        firefly::admin::RuntimeModel model(modelPath, adminModel, resources);
+        std::unique_ptr<firefly::admin::ContextModel> model;
+        if (lightDir.empty()) model = std::make_unique<firefly::admin::RuntimeModel>(modelPath, adminModel, resources);
+        else model = std::make_unique<firefly::admin::LightModel>(lightDir);
 #ifdef FIREFLY_ENABLE_CLOUD
         // libcurl uses CURLOPT_NOSIGNAL on worker threads.
         if (!aiDirectory.empty()) std::signal(SIGPIPE, SIG_IGN);
-        firefly::admin::SelectableModel selected(model, aiDirectory, storePath);
+        firefly::admin::SelectableModel selected(*model, aiDirectory, storePath);
         firefly::admin::RuntimeWorker runtime(selected);
 #else
-        firefly::admin::RuntimeWorker runtime(model);
+        firefly::admin::RuntimeWorker runtime(*model);
 #endif
         runtime.setWakeInputDefaults(wakeConfig.afterBeepOnly, wakeSttConfirmation);
         firefly::admin::LocalRuntimeClient client(runtime);

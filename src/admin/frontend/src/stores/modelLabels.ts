@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import { fetchSettings, providers } from './aiModels.js';
+import { fetchSettings, modelLabel } from './aiModels.js';
 
 const empty = { commands: '', setup: '', localCommands: true, localSetup: true };
 export const modelLabels = ref(empty);
@@ -12,12 +12,8 @@ export async function refreshLabels(invalidate = false) {
     const settings = await fetchSettings().catch(() => undefined);
     if (current !== request) return;
     if (!settings) { modelLabels.value = empty; return; }
-    const label = (id: string) => {
-        const profile = settings.profiles.find(p => p.id === id);
-        return profile ? providers[profile.provider].name + ' · ' + profile.model : settings.local_label;
-    };
     modelLabels.value = {
-        commands: label(settings.commands), setup: label(settings.setup),
+        commands: modelLabel(settings, 'commands'), setup: modelLabel(settings, 'setup'),
         localCommands: settings.commands === 'local', localSetup: settings.setup === 'local',
     };
 }

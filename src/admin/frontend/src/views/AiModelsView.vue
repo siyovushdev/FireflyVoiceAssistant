@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { onBeforeRouteLeave } from 'vue-router';
-import { createAiModels, providerGroups, providers, type Profile, type Provider } from '../stores/aiModels.js';
+import { createAiModels, modelLabel, providerGroups, providers, type Profile, type Provider } from '../stores/aiModels.js';
 import { session, setupBusy } from '../stores/setup.js';
 
 const roles = [
@@ -9,7 +9,7 @@ const roles = [
     { id: 'setup', title: 'Настройка с ИИ', description: 'Подготовка черновика и подсказки для настройки дома.' },
 ] as const;
 const models = createAiModels();
-const { saved, choice, consent, dirty, cloud, gateways, pending, stale, success, error } = models;
+const { saved, choice, consent, dirty, cloud, lightCommands, gateways, pending, stale, success, error } = models;
 const feedback = ref<HTMLElement>();
 watch([error, success], () => feedback.value?.scrollIntoView({ block: 'nearest' }), { flush: 'post' });
 const recipients = computed(() => roles.filter(role => choice[role.id] !== 'local'));
@@ -27,10 +27,6 @@ const duplicate = computed(() => saved.value?.profiles.some(p =>
     p.provider === provider.value && p.model === model.value.trim()));
 const keyInput = ref<HTMLInputElement>();
 const label = (profile: Profile) => providers[profile.provider].name + ' · ' + profile.model;
-function modelName(id: string) {
-    const profile = saved.value?.profiles.find(p => p.id === id);
-    return profile ? label(profile) : saved.value?.local_label;
-}
 function clearKey() {
     if (keyInput.value) keyInput.value.value = '';
 }
@@ -94,12 +90,16 @@ onBeforeUnmount(() => {
                                 </span>
                             </div>
                             <p class="muted">{{ role.description }}</p>
-                            <select :id="'ai-' + role.id" v-model="choice[role.id]" :title="modelName(choice[role.id])">
-                                <option value="local">{{ saved.local_label }}</option>
+                            <select :id="'ai-' + role.id" v-model="choice[role.id]" :title="modelLabel(saved, role.id, choice[role.id])">
+                                <option value="local">{{ modelLabel(saved, role.id, 'local') }}</option>
                                 <option v-for="profile in saved.profiles" :key="profile.id" :value="profile.id">{{ label(profile) }}</option>
                             </select>
-                            <small v-if="choice[role.id] !== saved[role.id]">Сохранено · {{ modelName(saved[role.id]) }}</small>
-                            <template v-if="role.id === 'commands' && saved.enabled">
+                            <small v-if="choice[role.id] !== saved[role.id]">Сохранено · {{ modelLabel(saved, role.id) }}</small>
+                            <small v-if="role.id === 'commands' && lightCommands" class="muted">
+                                9H Light разбирает каждую команду на Firefly. Укажите одно устройство.
+                                Если команда не распознана, Firefly не передаст её другой модели.
+                            </small>
+                            <template v-else-if="role.id === 'commands' && saved.enabled">
                                 <label class="check">
                                     <input v-model="choice.ai_first" type="checkbox" aria-describedby="ai-command-mode">
                                     Поручать ИИ разбор каждой команды
@@ -112,7 +112,7 @@ onBeforeUnmount(() => {
                         </div>
                     </div>
                     <div v-if="cloud" class="notice">
-                        <p v-for="role in recipients" :key="role.id"><strong>{{ role.title }}</strong> → {{ modelName(choice[role.id]) }}</p>
+                        <p v-for="role in recipients" :key="role.id"><strong>{{ role.title }}</strong> → {{ modelLabel(saved, role.id, choice[role.id]) }}</p>
                         <p v-if="choice.ai_first && choice.commands !== 'local'" role="status">
                             <strong>Даже для простых команд Firefly отправит в облако текст запроса и названия устройств и комнат из каталога. Для этого нужен интернет.</strong>
                         </p>
@@ -128,7 +128,7 @@ onBeforeUnmount(() => {
                         <button class="primary" :disabled="!dirty || (cloud && !consent)" @click="models.save">
                             {{ pending === 'save' ? 'Сохраняем…' : 'Сохранить выбор' }}
                         </button>
-                        <button v-if="cloud" @click="models.select('local', 'local')">Обе задачи на Firefly</button>
+                        <button v-if="cloud" @click="models.select('local', 'local')">{{ saved.local_commands_label ? 'Отключить облако' : 'Обе задачи на Firefly' }}</button>
                         <small v-if="dirty" role="status">Выбор ещё не сохранён</small>
                     </div>
                 </fieldset>

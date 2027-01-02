@@ -1,12 +1,12 @@
 # Firefly Voice Assistant
 
-Local Russian voice assistant for Firefly RK3588S (8 GB, Ubuntu 22.04/aarch64). The assistant listens for «Амина», transcribes the command with Zipformer and resolves it using deterministic matching or, by default, local Qwen3-4B. SafetyGate and domain validation run before device execution. Vue Web Admin manages devices, connections and a private AI Setup draft. Review and explicit Apply control publication.
+Local Russian voice assistant for Firefly RK3588S (8 GB, Ubuntu 22.04/aarch64). The assistant listens for «Амина» and transcribes the command with Zipformer. The [9H Light profile](docs/9h-light.md) runs RuBERT-tiny2 on the CPU for local commands, with a Python safety filter and typed C++ catalog and device checks. It starts without Qwen. The older RKLLM profile remains available for rollback. Vue Web Admin manages devices and connections.
 
 Start with the [architecture](docs/architecture.md), [build and isolated tests](docs/build-and-test.md), [M19 production baseline](docs/production-baseline.md) and [release and recovery guide](docs/release-procedure.md). Agents must also read [AGENTS.md](AGENTS.md).
 
 ## Current source
 
-[Настройки ИИ](docs/cloud-models.md) lets you choose a model independently for commands and AI Setup. Both start on Firefly. Enable **Поручать ИИ разбор каждой команды** to have the chosen model handle familiar requests as well as groups such as «погаси свет везде, кроме спальни». Use **Понять фразу** to check the selected actions without sending them. Optional cloud profiles include OpenAI, Claude, Gemini, DeepSeek, Qwen, YandexGPT and GigaChat. They require a [cloud-enabled build](docs/build-and-test.md#optional-cloud-models) and a private settings directory.
+[Настройки ИИ](docs/cloud-models.md) lets you choose a model independently for commands and AI Setup. Both start on Firefly in the RKLLM profile. In 9H Light, local AI Setup is unavailable and every local command uses 9H. The following command-mode switch applies to RKLLM and cloud profiles. Enable **Поручать ИИ разбор каждой команды** to have the chosen model handle familiar requests as well as groups such as «погаси свет везде, кроме спальни». Use **Понять фразу** to check the selected actions without sending them. Optional cloud profiles include OpenAI, Claude, Gemini, DeepSeek, Qwen, YandexGPT and GigaChat. They require a [cloud-enabled build](docs/build-and-test.md#optional-cloud-models) and a private settings directory.
 
 | Transport | Commands and independent state | Build |
 | --- | --- | --- |

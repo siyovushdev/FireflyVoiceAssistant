@@ -149,7 +149,15 @@ std::string SelectableModel::aiModels(std::string_view body) {
     if (disabled_) return {};
     const auto current = std::atomic_load(&selection_);
     if (!current) storageFailure();
-    if (body.empty()) return current->document(false).dump();
+    const auto publicSettings = [&](const Selection& selection) {
+        auto result = selection.document(false);
+        if (local_.lightWorker()) {
+            result["local_commands_label"] = "9H Light · RuBERT-tiny2";
+            result["local_label"] = "Локальная настройка ИИ отключена";
+        }
+        return result.dump();
+    };
+    if (body.empty()) return publicSettings(*current);
     try {
         auto request = parseMessage(body, true);
         const auto action = request.at("action").get<std::string>();
@@ -176,14 +184,14 @@ std::string SelectableModel::aiModels(std::string_view body) {
             if (!next->profiles.count(id)) invalid("Облачная модель не найдена.");
             if (action == "test") {
                 probe(next->profiles.at(id));
-                return current->document(false).dump();
+                return publicSettings(*current);
             }
             if (id == next->commands || id == next->setup)
                 invalid("Сначала выберите другую модель для обоих режимов.");
             next->profiles.erase(id);
         } else invalid();
         persist(next);
-        return next->document(false).dump();
+        return publicSettings(*next);
     } catch (const config::ConfigError&) { throw; }
     catch (const std::exception&) { invalid(); }
 }

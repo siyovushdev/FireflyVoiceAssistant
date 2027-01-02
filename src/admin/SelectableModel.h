@@ -14,6 +14,7 @@ public:
     int contextTokens() const override { return local_.contextTokens(); }
     bool ready() const override { return local_.ready(); }
     bool setupRequired() const override { return true; }
+    LightWorker* lightWorker() const override { return cloudCommands() ? nullptr : local_.lightWorker(); }
     bool aiFirst() const override;
     bool cloudCommands() const override;
     bool cloudSetup() const override;

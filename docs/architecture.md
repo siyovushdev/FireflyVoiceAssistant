@@ -2,7 +2,11 @@
 
 This overview describes the current source tree. The [M19 production baseline](production-baseline.md) records the installation observed on 2026-10-16. See [build and test boundaries](build-and-test.md) for what each build can verify.
 
-## Command and voice path
+## Local commands with 9H Light
+
+The [9H Light profile](9h-light.md) routes voice transcripts and text previews through the same local worker. A worker refusal or failure ends that command. The device buttons retain their deterministic command guard. Typed domain validation, dispatch and state tracking remain shared. Local AI Setup is unavailable in this profile.
+
+## RKLLM command and voice path
 
 ```text
 ALSA / reSpeaker → Amina wake → command capture → Silero VAD → Russian Zipformer STT

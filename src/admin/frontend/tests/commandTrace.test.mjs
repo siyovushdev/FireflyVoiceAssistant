@@ -115,3 +115,17 @@ test('diagnostics keep newer panel commands, simulation and the previous voice d
     assert.match(commandSource({ source: 'preview' }), /без исполнения/);
     assert.equal(diagnosticRecords({ last_voice: status.last_voice }).command, undefined);
 });
+
+test('9H Light traces distinguish command, status and declined requests without displaying Qwen', () => {
+    const cmd = { input: 'Погаси свет', route: '9h_light', llm: { invoked: true, cloud: false } };
+    assert.equal(commandTrace(cmd).route, '9H Light · разбор команды');
+    const declined = { input: 'Как выйду, погаси свет', route: 'safety',
+        rejection_stage: 'safety', llm: { ...cmd.llm, task: '9h_light' } };
+    assert.equal(commandTrace(declined).route, '9H Light · разбор команды');
+    assert.equal(commandTrace(declined).executed, false);
+    const status = { ...cmd, input: 'Свет горит?', llm: { ...cmd.llm, task: '9h_light_status' } };
+    assert.equal(commandTrace(status).route, '9H Light · запрос состояния');
+    const voice = { transcript: status.input, reply_kind: 'question', llm: status.llm };
+    assert.match(commandTrace({ last_voice: voice }).route, /9H Light/);
+    assert.equal(commandTrace({ ...cmd, llm: { invoked: false } }).route, 'Отклонено до вызова ИИ');
+});

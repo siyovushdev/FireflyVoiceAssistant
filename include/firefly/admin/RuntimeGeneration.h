@@ -10,6 +10,7 @@
 #include <functional>
 #include "firefly/execution/ActionExecutor.h"
 
+namespace firefly { class LightWorker; }
 namespace firefly::admin {
 // The model adapter refreshes context transactionally, retaining/restoring the
 // old context on failure. No model implementation or persistence in this layer.
@@ -31,6 +32,7 @@ public:
     virtual void useAdminContext(const std::string& prompt, int) { useContext(prompt); }
     virtual void useAdminDocumentContext(const std::string& prompt, int budget) { useAdminContext(prompt, budget); }
     virtual bool setupRequired() const { return false; }
+    virtual LightWorker* lightWorker() const { return nullptr; }
     virtual bool aiFirst() const { return false; }
     virtual bool cloudCommands() const { return false; }
     virtual bool cloudSetup() const { return false; }

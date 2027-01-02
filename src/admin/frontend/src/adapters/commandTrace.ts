@@ -4,7 +4,12 @@ function object(value: unknown): WireObject {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as WireObject : {};
 }
 function text(value: unknown): string { return typeof value === 'string' ? value : ''; }
-function modelName(cloud: unknown): string { return cloud === true ? 'Облако' : cloud === false ? 'Qwen' : 'ИИ'; }
+function modelName(llm: WireObject, route: unknown): string {
+    if (route === 'cloud') return 'Облако';
+    if (route === '9h_light' || llm.task === '9h_light' || llm.task === '9h_light_status') return '9H Light';
+    if (route === 'rkllm') return 'Qwen';
+    return llm.cloud === true ? 'Облако' : llm.cloud === false ? 'Qwen' : 'ИИ';
+}
 
 // Keep the voice dialogue (including questions and wake-only events) separate
 // from the most recent parsed command, which can also come from the panel.
@@ -36,7 +41,7 @@ export function commandTrace(value: unknown, configuration?: ConfigurationDto | 
         const llm = object(voice.llm);
         return {
             input: text(voice.transcript), route: llm.invoked === true
-                ? `Вопрос о работе · ${modelName(llm.cloud)} · определение темы` : 'Вопрос о работе · известные данные',
+                ? `Вопрос о работе · ${modelName(llm, voice.route)} · определение темы` : 'Вопрос о работе · известные данные',
             target: '', action: '', steps: [], reason: text(voice.reply_text), executed: false,
         };
     }
@@ -45,8 +50,9 @@ export function commandTrace(value: unknown, configuration?: ConfigurationDto | 
     const input = text(voice.transcript) || text(command.input);
     if (!input) return null;
     const llm = object(command.llm);
-    const model = command.route === 'cloud' ? 'Облако' : command.route === 'rkllm' ? 'Qwen' : modelName(llm.cloud);
+    const model = modelName(llm, command.route);
     const task = llm.task === 'power_plan' || command.language_route === 'LLM_POWER_PLAN' ? 'план действий'
+        : llm.task === '9h_light_status' ? 'запрос состояния'
         : llm.task === 'power_intent' ? 'определение намерения' : 'разбор команды';
     const route = llm.invoked === true
         ? `${model} · ${task}`

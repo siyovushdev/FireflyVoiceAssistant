@@ -219,3 +219,38 @@ test('disabled cloud and malformed replies do not enable changes', async t => {
     assert.equal(ui.stale.value, true);
     assert.equal(ui.saved.value.commands, 'local');
 });
+
+test('local 9H commands keep their own label without overriding Setup or cloud mode', async t => {
+    const { refreshLabels, modelLabels } = await import('../.test-build/stores/modelLabels.js');
+    const { modelLabel } = await import('../.test-build/stores/aiModels.js');
+    const light = '9H Light · RuBERT-tiny2';
+    const disabled = 'Локальная настройка ИИ отключена';
+    let current = { ...initial, local_commands_label: light, local_label: disabled };
+    const { ui, calls } = fixture(t, body => {
+        if (body) current = { ...current, commands: body.commands, version: current.version + 1 };
+        return current;
+    });
+    assert.equal(await ui.load(), true);
+    assert.equal(ui.lightCommands.value, true);
+    assert.equal(modelLabel(ui.saved.value, 'commands'), light);
+    assert.equal(modelLabel(ui.saved.value, 'setup'), disabled);
+    await refreshLabels();
+    assert.equal(modelLabels.value.commands, light);
+    assert.equal(modelLabels.value.setup, disabled);
+    assert.deepEqual(calls, [undefined, undefined]);
+    ui.choice.commands = one.id;
+    assert.equal(ui.lightCommands.value, false);
+    ui.consent.value = true;
+    assert.equal(await ui.save(), true);
+    await refreshLabels();
+    assert.equal(modelLabels.value.commands, 'OpenAI · example-model');
+    assert.equal(modelLabel(ui.saved.value, 'commands', 'local'), light);
+    ui.choice.commands = 'local';
+    assert.equal(ui.lightCommands.value, true);
+    current = initial;
+    assert.equal(await ui.load(), true);
+    assert.equal(ui.lightCommands.value, false);
+    assert.equal(modelLabel(ui.saved.value, 'commands'), initial.local_label);
+    current = { ...initial, local_commands_label: 42 };
+    assert.equal(await ui.load(), false);
+});

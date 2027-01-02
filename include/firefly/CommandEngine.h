@@ -6,7 +6,7 @@
 #include <functional>
 #include "firefly/language/LanguageIndex.h"
 namespace firefly {
-enum class CommandPath { FastPath, LlmFallback, InputRejected, GroundingRejected };
+enum class CommandPath { FastPath, LlmFallback, InputRejected, GroundingRejected, Light };
 struct CommandTimings {
     double contextMs = 0, prefillMs = 0, generationMs = 0;
     int outputTokens = 0;

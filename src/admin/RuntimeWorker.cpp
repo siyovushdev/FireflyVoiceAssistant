@@ -126,7 +126,7 @@ Json executionJson(const execution::ExecutionResult& result) {
 Json commandJson(const std::string& input, const GenerationResult& result, bool cloud) {
     const auto& command = result.command;
     Json reply = {{"ok", command.error.empty() || command.domainRejected || command.path == CommandPath::GroundingRejected}, {"input", input},
-        {"route", command.path == CommandPath::FastPath ? "deterministic" :
+        {"route", command.path == CommandPath::Light ? "9h_light" : command.path == CommandPath::FastPath ? "deterministic" :
             command.path == CommandPath::LlmFallback ? (cloud ? "cloud" : "rkllm") : command.path == CommandPath::GroundingRejected ? "grounding_rejected" : "input_rejected"},
         {"result", Json::parse(llm::structuredResult(command.action))},
         {"candidate", Json::parse(llm::structuredResult(command.candidate))},
@@ -566,7 +566,7 @@ void RuntimeWorker::speechStatus(std::string state, std::string error) {
 bool RuntimeWorker::canPreviewVoice() const {
     const auto active = generations_.current();
     return active && !active->powerCatalog.options.empty() && !setupBlocked() &&
-           model_.aiFirst() && !model_.cloudCommands();
+           model_.aiFirst() && !model_.lightWorker() && !model_.cloudCommands();
 }
 RuntimeWorker::VoicePreview RuntimeWorker::prepareVoice(voice::SpeechRecognizer& recognizer, const voice::Utterance& u) {
     VoicePreview preview;
@@ -615,7 +615,7 @@ voice::VoiceResult RuntimeWorker::processVoice(voice::SpeechRecognizer& recogniz
             auto facts = dialogueFacts(generation, generations_.history(), generations_.modelReady());
             const auto answer = dialogue_.ask(text, facts, preferences.questionsEnabled, preferences.responses == "detailed", [&](std::string_view input) {
                 const auto choice = llm::compactInteger(request->classifyOperationalQuestion(input, &questionTimings));
-                const auto* classifier = !questionTimings.invoked ? "none" : model_.cloudCommands() ? "cloud" : "rkllm";
+                const auto* classifier = !questionTimings.invoked ? "none" : model_.lightWorker() ? "9h_light" : model_.cloudCommands() ? "cloud" : "rkllm";
                 const auto* kind = choice == 1 ? "state" : choice == 2 ? "on_list" : choice == 3 ? "last_action" :
                                    choice == 4 ? "failure" : choice == 5 ? "capabilities" : "unsupported";
                 std::cerr << (std::string("OPERATIONAL_QUESTION classifier=") + classifier + " kind=" + kind + " facts_generated=false\n");
